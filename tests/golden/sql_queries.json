@@ -1,0 +1,34 @@
+{
+  "postgres_find_like": {
+    "sql": "SELECT * FROM \"topic_orders\" WHERE (\"status\" ILIKE $1) ORDER BY \"amount\" DESC LIMIT 10 OFFSET 5",
+    "params": ["%paid%"]
+  },
+  "mysql_find_like": {
+    "sql": "SELECT * FROM `topic_orders` WHERE (LOWER(`status`) LIKE LOWER(?)) ORDER BY `amount` DESC LIMIT 10 OFFSET 5",
+    "params": ["%paid%"]
+  },
+  "postgres_insert": {
+    "sql": "INSERT INTO \"topic_orders\" (\"id_\", \"name\", \"note\") VALUES ($1, $2, NULL)",
+    "params": [1, "a"]
+  },
+  "mysql_insert": {
+    "sql": "INSERT INTO `topic_orders` (`id_`, `name`, `note`) VALUES (?, ?, NULL)",
+    "params": [1, "a"]
+  },
+  "postgres_update": {
+    "sql": "UPDATE \"topic_orders\" SET \"name\" = $1 WHERE (\"id_\" = $2)",
+    "params": ["b", 1]
+  },
+  "mysql_update": {
+    "sql": "UPDATE `topic_orders` SET `name` = ? WHERE (`id_` = ?)",
+    "params": ["b", 1]
+  },
+  "postgres_delete": {
+    "sql": "DELETE FROM \"topic_orders\" WHERE (\"id_\" = $1)",
+    "params": [1]
+  },
+  "mysql_delete": {
+    "sql": "DELETE FROM `topic_orders` WHERE (`id_` = ?)",
+    "params": [1]
+  }
+}

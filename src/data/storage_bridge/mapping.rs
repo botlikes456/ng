@@ -1,0 +1,344 @@
+use bigdecimal::BigDecimal;
+use indexmap::IndexMap;
+
+use crate::model::{
+    AccumulateMode, ActionType, AggregateArithmetic, Factor, MappingFactor, Row, Value,
+};
+
+use super::super::context::DataContext;
+use super::super::date_time::cast_value_for_factor;
+use super::super::error::DataError;
+use super::super::topic_schema::TopicSchema;
+use super::super::topic_shaper::AGGREGATE_ASSIST_COLUMN;
+use super::parameter::{CompiledParameter, FactorLookup, compile_parameter};
+use super::variables::PipelineVariables;
+
+#[derive(Clone)]
+pub struct CompiledMapping {
+    factors: Vec<CompiledMappingFactor>,
+}
+
+#[derive(Clone)]
+struct CompiledMappingFactor {
+    factor: Factor,
+    source: CompiledParameter,
+    arithmetic: AggregateArithmetic,
+    accumulate_mode: AccumulateMode,
+}
+
+pub fn normalize_accumulate_mode(action_type: ActionType, mode: AccumulateMode) -> AccumulateMode {
+    match action_type {
+        ActionType::InsertRow => AccumulateMode::Standard,
+        ActionType::InsertOrMergeRow => {
+            if mode == AccumulateMode::Reverse {
+                AccumulateMode::Standard
+            } else {
+                mode
+            }
+        }
+        ActionType::MergeRow | ActionType::WriteFactor => mode,
+        _ => AccumulateMode::Standard,
+    }
+}
+
+pub fn compile_mapping(
+    schema: &TopicSchema,
+    mapping: &[MappingFactor],
+    accumulate_mode: AccumulateMode,
+    lookup: &dyn FactorLookup,
+) -> Result<CompiledMapping, DataError> {
+    if mapping.is_empty() {
+        return Err(DataError::invalid_data(
+            "mapping requires at least one factor",
+        ));
+    }
+    let mut factors = Vec::with_capacity(mapping.len());
+    for mapping_factor in mapping {
+        if mapping_factor.factor_id.is_blank() {
+            return Err(DataError::invalid_data("mapping factor id is required"));
+        }
+        let factor = schema
+            .factor_by_id(mapping_factor.factor_id.as_str())
+            .ok_or_else(|| DataError::FactorNotFound {
+                topic_id: schema.topic().topic_id.to_string(),
+                factor_id: mapping_factor.factor_id.to_string(),
+            })?
+            .clone();
+        if !schema.is_column_factor(&factor.name) {
+            return Err(DataError::invalid_factor(format!(
+                "factor[name={}] is not a column factor and cannot be a mapping target",
+                factor.name
+            )));
+        }
+        let source = mapping_factor.source.as_ref().ok_or_else(|| {
+            DataError::invalid_data(format!(
+                "mapping source is required for factor[{}]",
+                factor.name
+            ))
+        })?;
+        let source = compile_parameter(source, lookup)?;
+        factors.push(CompiledMappingFactor {
+            factor,
+            source,
+            arithmetic: mapping_factor
+                .arithmetic
+                .unwrap_or(AggregateArithmetic::None),
+            accumulate_mode,
+        });
+    }
+    Ok(CompiledMapping { factors })
+}
+
+impl CompiledMapping {
+    pub fn run(
+        &self,
+        original_data: Option<&Row>,
+        variables: &PipelineVariables,
+        ctx: &DataContext,
+    ) -> Result<Row, DataError> {
+        let mut data = Row::new();
+        for factor in &self.factors {
+            let value = factor.run(&mut data, original_data, variables, ctx)?;
+            data.insert(factor.factor.name.trim().to_string(), value);
+        }
+        Ok(data)
+    }
+}
+
+impl CompiledMappingFactor {
+    fn get_aggregate_assist(
+        &self,
+        data: &Row,
+        return_default: bool,
+    ) -> Option<IndexMap<String, Value>> {
+        match data.get(AGGREGATE_ASSIST_COLUMN) {
+            Some(Value::Object(assist)) => Some(assist.clone()),
+            Some(Value::Null) | None => {
+                if return_default {
+                    Some(IndexMap::new())
+                } else {
+                    None
+                }
+            }
+            _ => {
+                if return_default {
+                    Some(IndexMap::new())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn set_aggregate_assist(&self, data: &mut Row, assist: IndexMap<String, Value>) {
+        data.insert(AGGREGATE_ASSIST_COLUMN.to_string(), Value::Object(assist));
+    }
+
+    fn avg_count_key(&self) -> String {
+        format!("{}.avg_count", self.factor.name.trim())
+    }
+
+    fn get_avg_count(&self, original_data: &Row) -> i64 {
+        let Some(assist) = self.get_aggregate_assist(original_data, true) else {
+            return 0;
+        };
+        assist
+            .get(&self.avg_count_key())
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    }
+
+    fn set_avg_count(&self, data: &mut Row, value: i64) {
+        let mut assist = self.get_aggregate_assist(data, true).unwrap_or_default();
+        assist.insert(self.avg_count_key(), Value::Int(value));
+        self.set_aggregate_assist(data, assist);
+    }
+
+    fn original_decimal(&self, original_data: Option<&Row>) -> BigDecimal {
+        original_data
+            .and_then(|data| data.get(self.factor.name.trim()))
+            .and_then(Value::as_decimal)
+            .unwrap_or_else(|| BigDecimal::from(0))
+    }
+
+    fn evaluate_decimal(
+        &self,
+        variables: &PipelineVariables,
+        ctx: &DataContext,
+    ) -> Result<BigDecimal, DataError> {
+        let value = self.source.evaluate(variables, ctx)?;
+        Ok(value.as_decimal().unwrap_or_else(|| BigDecimal::from(0)))
+    }
+
+    fn evaluate_previous_decimal(
+        &self,
+        variables: &PipelineVariables,
+        ctx: &DataContext,
+    ) -> Result<BigDecimal, DataError> {
+        let previous = variables.backward_to_previous();
+        self.evaluate_decimal(&previous, ctx)
+    }
+
+    fn run(
+        &self,
+        data: &mut Row,
+        original_data: Option<&Row>,
+        variables: &PipelineVariables,
+        ctx: &DataContext,
+    ) -> Result<Value, DataError> {
+        match self.arithmetic {
+            AggregateArithmetic::None => {
+                let value = self.source.evaluate(variables, ctx)?;
+                if value.is_null() {
+                    Ok(Value::Null)
+                } else {
+                    cast_value_for_factor(&value, &self.factor)
+                }
+            }
+            AggregateArithmetic::Sum => {
+                let current = self.evaluate_decimal(variables, ctx)?;
+                match original_data {
+                    None => {
+                        if self.accumulate_mode == AccumulateMode::Reverse {
+                            return Err(DataError::invalid_data(
+                                "reverse accumulating is not allowed without existing data",
+                            ));
+                        }
+                        Ok(Value::Decimal(current))
+                    }
+                    Some(original) => {
+                        let original_value = self.original_decimal(Some(original));
+                        if self.accumulate_mode == AccumulateMode::Cumulate {
+                            Ok(Value::Decimal(current + original_value))
+                        } else if variables.has_previous_trigger_data() {
+                            if self.accumulate_mode == AccumulateMode::Reverse {
+                                let previous = self.evaluate_previous_decimal(variables, ctx)?;
+                                Ok(Value::Decimal(original_value - previous))
+                            } else {
+                                let previous = self.evaluate_previous_decimal(variables, ctx)?;
+                                Ok(Value::Decimal(original_value - previous + current))
+                            }
+                        } else if self.accumulate_mode == AccumulateMode::Reverse {
+                            Err(DataError::invalid_data(
+                                "reverse accumulating requires previous trigger data",
+                            ))
+                        } else {
+                            Ok(Value::Decimal(original_value + current))
+                        }
+                    }
+                }
+            }
+            AggregateArithmetic::Avg => {
+                let evaluated = self.source.evaluate(variables, ctx)?;
+                let current = evaluated
+                    .as_decimal()
+                    .unwrap_or_else(|| BigDecimal::from(0));
+                match original_data {
+                    None => {
+                        if self.accumulate_mode == AccumulateMode::Reverse {
+                            return Err(DataError::invalid_data(
+                                "reverse accumulating is not allowed without existing data",
+                            ));
+                        }
+                        self.set_avg_count(data, 1);
+                        if evaluated.is_null() {
+                            Ok(Value::Null)
+                        } else {
+                            Ok(evaluated)
+                        }
+                    }
+                    Some(original) => {
+                        let original_value = self.original_decimal(Some(original));
+                        let count = self.get_avg_count(original);
+                        if self.accumulate_mode == AccumulateMode::Cumulate {
+                            if count < 0 {
+                                return Err(DataError::invalid_data("invalid average count"));
+                            }
+                            let value = (original_value * BigDecimal::from(count) + current)
+                                / BigDecimal::from(count + 1);
+                            self.set_avg_count(data, count + 1);
+                            Ok(Value::Decimal(value))
+                        } else if variables.has_previous_trigger_data() {
+                            if count == 0 {
+                                return Err(DataError::invalid_data(
+                                    "average count is zero and cannot accumulate on change",
+                                ));
+                            }
+                            if self.accumulate_mode == AccumulateMode::Reverse {
+                                if count == 1 {
+                                    self.set_avg_count(data, 0);
+                                    Ok(Value::Decimal(BigDecimal::from(0)))
+                                } else {
+                                    let previous =
+                                        self.evaluate_previous_decimal(variables, ctx)?;
+                                    let value = (original_value * BigDecimal::from(count)
+                                        - previous)
+                                        / BigDecimal::from(count - 1);
+                                    self.set_avg_count(data, count - 1);
+                                    Ok(Value::Decimal(value))
+                                }
+                            } else {
+                                let previous = self.evaluate_previous_decimal(variables, ctx)?;
+                                let value = (original_value * BigDecimal::from(count) + current
+                                    - previous)
+                                    / BigDecimal::from(count);
+                                self.set_avg_count(data, count);
+                                Ok(Value::Decimal(value))
+                            }
+                        } else if self.accumulate_mode == AccumulateMode::Reverse {
+                            Err(DataError::invalid_data(
+                                "reverse accumulating requires previous trigger data",
+                            ))
+                        } else {
+                            let value = (original_value * BigDecimal::from(count) + current)
+                                / BigDecimal::from(count + 1);
+                            self.set_avg_count(data, count + 1);
+                            Ok(Value::Decimal(value))
+                        }
+                    }
+                }
+            }
+            AggregateArithmetic::Count => match original_data {
+                None => {
+                    if self.accumulate_mode == AccumulateMode::Reverse {
+                        return Err(DataError::invalid_data(
+                            "reverse accumulating is not allowed without existing data",
+                        ));
+                    }
+                    Ok(Value::Int(1))
+                }
+                Some(original) => {
+                    let original_count = self
+                        .original_decimal(Some(original))
+                        .to_string()
+                        .parse::<i64>()
+                        .unwrap_or(0);
+                    if self.accumulate_mode == AccumulateMode::Cumulate {
+                        Ok(Value::Int(original_count + 1))
+                    } else if variables.has_previous_trigger_data() {
+                        if self.accumulate_mode == AccumulateMode::Reverse {
+                            if original_count <= 0 {
+                                return Err(DataError::invalid_data(
+                                    "count is <= 0 and cannot reverse",
+                                ));
+                            }
+                            Ok(Value::Int(original_count - 1))
+                        } else {
+                            Ok(Value::Int(if original_count == 0 {
+                                1
+                            } else {
+                                original_count
+                            }))
+                        }
+                    } else if self.accumulate_mode == AccumulateMode::Reverse {
+                        Err(DataError::invalid_data(
+                            "reverse accumulating requires previous trigger data",
+                        ))
+                    } else {
+                        Ok(Value::Int(original_count + 1))
+                    }
+                }
+            },
+        }
+    }
+}

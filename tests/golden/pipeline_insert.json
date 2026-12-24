@@ -1,0 +1,91 @@
+{
+  "topics": [
+    {
+      "topicId": "topic-orders",
+      "name": "orders",
+      "type": "distinct",
+      "kind": "business",
+      "dataSourceId": "ds1",
+      "factors": [
+        {"factorId": "f-order-no", "type": "text", "name": "order_no"},
+        {"factorId": "f-amount", "type": "number", "name": "amount"}
+      ]
+    },
+    {
+      "topicId": "topic-summary",
+      "name": "order_summary",
+      "type": "distinct",
+      "kind": "business",
+      "dataSourceId": "ds1",
+      "factors": [
+        {"factorId": "f2-order-no", "type": "text", "name": "order_no"},
+        {"factorId": "f2-total", "type": "number", "name": "total"}
+      ]
+    }
+  ],
+  "pipeline": {
+    "pipelineId": "pipeline-golden",
+    "topicId": "topic-orders",
+    "name": "orders-to-summary",
+    "type": "insert",
+    "enabled": true,
+    "stages": [
+      {
+        "stageId": "stage-1",
+        "name": "main",
+        "units": [
+          {
+            "unitId": "unit-1",
+            "name": "copy-row",
+            "do": [
+              {
+                "type": "insert-row",
+                "actionId": "action-1",
+                "topicId": "topic-summary",
+                "mapping": [
+                  {
+                    "source": {
+                      "kind": "topic",
+                      "topicId": "topic-orders",
+                      "factorId": "f-order-no"
+                    },
+                    "factorId": "f2-order-no"
+                  },
+                  {
+                    "source": {
+                      "kind": "topic",
+                      "topicId": "topic-orders",
+                      "factorId": "f-amount"
+                    },
+                    "factorId": "f2-total"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "trigger": {
+    "tenant_id": "tenant-1",
+    "topic_name": "orders",
+    "data": {
+      "order_no": "G-1",
+      "amount": 25.5
+    }
+  },
+  "expected": {
+    "target_topic_name": "order_summary",
+    "target_factor_values": {
+      "order_no": "G-1",
+      "total": 25.5
+    },
+    "monitor_log_status": "DONE",
+    "stage_count": 1,
+    "unit_count": 1,
+    "action_count": 1,
+    "action_type": "insert-row",
+    "insert_count": 1
+  }
+}

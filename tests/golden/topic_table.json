@@ -1,0 +1,58 @@
+{
+  "table": {
+    "namespace": null,
+    "name": "topic_orders"
+  },
+  "columns": [
+    {
+      "name": "id_",
+      "dataType": {"kind": "big-int"},
+      "nullable": false,
+      "default": null
+    },
+    {
+      "name": "order_no",
+      "dataType": {"kind": "factor", "factor_type": "text", "precision": null},
+      "nullable": true,
+      "default": null
+    },
+    {
+      "name": "amount",
+      "dataType": {"kind": "factor", "factor_type": "number", "precision": "10,2"},
+      "nullable": true,
+      "default": null
+    },
+    {
+      "name": "address",
+      "dataType": {"kind": "factor", "factor_type": "object", "precision": null},
+      "nullable": true,
+      "default": null
+    },
+    {
+      "name": "tenant_id_",
+      "dataType": {"kind": "var-char", "length": 50},
+      "nullable": false,
+      "default": null
+    },
+    {
+      "name": "insert_time_",
+      "dataType": {"kind": "date-time"},
+      "nullable": false,
+      "default": null
+    },
+    {
+      "name": "update_time_",
+      "dataType": {"kind": "date-time"},
+      "nullable": false,
+      "default": null
+    }
+  ],
+  "primaryKey": ["id_"],
+  "indexes": [
+    {"name": "u_topic_orders_1", "columns": ["amount"], "unique": true},
+    {"name": "i_topic_orders_1", "columns": ["order_no"], "unique": false},
+    {"name": "i_topic_orders_tenant_id_", "columns": ["tenant_id_"], "unique": false},
+    {"name": "i_topic_orders_insert_time_", "columns": ["insert_time_"], "unique": false},
+    {"name": "i_topic_orders_update_time_", "columns": ["update_time_"], "unique": false}
+  ]
+}

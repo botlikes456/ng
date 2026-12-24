@@ -1,0 +1,29 @@
+{
+  "topic": {
+    "topicId": "raw-golden",
+    "name": "raw_events",
+    "type": "raw",
+    "kind": "business",
+    "factors": [
+      {"factorId": "f1", "type": "text", "name": "name", "flatten": true},
+      {"factorId": "f2", "type": "object", "name": "address"},
+      {"factorId": "f3", "type": "text", "name": "address.city", "flatten": true},
+      {"factorId": "f4", "type": "text", "name": "email", "encrypt": "MASK-MAIL"},
+      {"factorId": "f5", "type": "datetime", "name": "created"}
+    ]
+  },
+  "input": {
+    "name": "n1",
+    "address": {"city": "C"},
+    "email": "a@b.com",
+    "created": "20260102030405"
+  },
+  "expected": {
+    "name": "n1",
+    "address": {"city": "C", "aid_me": 501, "aid_root": 500},
+    "email": "*****@b.com",
+    "created": "2026-01-02T03:04:05",
+    "address.city": "C",
+    "aid_me": 500
+  }
+}

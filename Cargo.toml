@@ -1,0 +1,35 @@
+[package]
+name = "ng"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Core 南公 capabilities implemented in Rust"
+
+[features]
+default = ["backend-postgres", "backend-mysql"]
+backend-postgres = ["dep:tokio-postgres", "dep:deadpool-postgres", "dep:bytes"]
+backend-mysql = ["dep:mysql_async"]
+test-support = []
+
+[dependencies]
+aes = "0.8"
+async-trait = "0.1"
+base64 = "0.22"
+bigdecimal = { version = "0.4", features = ["serde"] }
+bytes = { version = "1", optional = true }
+chrono = { version = "0.4", features = ["serde"] }
+deadpool-postgres = { version = "0.14", optional = true }
+indexmap = { version = "2", features = ["serde"] }
+md5 = "0.7"
+mysql_async = { version = "0.34", optional = true, default-features = false, features = ["default-rustls"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-postgres = { version = "0.7", optional = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "test-util", "time"] }

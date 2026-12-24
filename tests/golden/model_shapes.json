@@ -1,0 +1,119 @@
+{
+  "topic": {
+    "topicId": "topic-1",
+    "name": "orders",
+    "type": "distinct",
+    "kind": "business",
+    "dataSourceId": "ds-1",
+    "factors": [
+      {
+        "factorId": "f-1",
+        "type": "number",
+        "name": "amount",
+        "enumId": null,
+        "label": "Amount",
+        "description": null,
+        "defaultValue": "0",
+        "flatten": false,
+        "indexGroup": "i-1",
+        "encrypt": null,
+        "precision": "32,6"
+      },
+      {
+        "factorId": "f-2",
+        "type": "residence-type",
+        "name": "residence",
+        "enumId": null,
+        "label": null,
+        "description": null,
+        "defaultValue": null,
+        "flatten": false,
+        "indexGroup": "u-1",
+        "encrypt": "MASK-MAIL",
+        "precision": "20"
+      }
+    ],
+    "description": "orders topic",
+    "tags": ["sales"],
+    "tenantId": "tenant-1",
+    "createdAt": "2026-01-02T03:04:05",
+    "createdBy": "u-1",
+    "lastModifiedAt": "2026-01-02T03:04:05",
+    "lastModifiedBy": "u-1",
+    "version": 2
+  },
+  "pipeline": {
+    "pipelineId": "pipeline-1",
+    "topicId": "topic-1",
+    "name": "orders-pipeline",
+    "type": "insert",
+    "conditional": true,
+    "on": {
+      "jointType": "and",
+      "filters": [
+        {
+          "left": {
+            "kind": "topic",
+            "conditional": false,
+            "on": null,
+            "topicId": "topic-1",
+            "factorId": "f-1"
+          },
+          "operator": "equals",
+          "right": {
+            "kind": "constant",
+            "conditional": false,
+            "on": null,
+            "value": "1"
+          }
+        }
+      ]
+    },
+    "stages": [
+      {
+        "stageId": "stage-1",
+        "name": "main",
+        "conditional": false,
+        "on": null,
+        "units": [
+          {
+            "unitId": "unit-1",
+            "name": "copy",
+            "loopVariableName": null,
+            "conditional": false,
+            "on": null,
+            "do": [
+              {
+                "type": "insert-row",
+                "actionId": "action-1",
+                "topicId": "topic-2",
+                "mapping": [
+                  {
+                    "source": {
+                      "kind": "topic",
+                      "conditional": false,
+                      "on": null,
+                      "topicId": "topic-1",
+                      "factorId": "f-1"
+                    },
+                    "factorId": "f-2",
+                    "arithmetic": null
+                  }
+                ],
+                "accumulateMode": "standard"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "enabled": true,
+    "validated": false,
+    "tenantId": "tenant-1",
+    "createdAt": "2026-01-02T03:04:05",
+    "createdBy": "u-1",
+    "lastModifiedAt": "2026-01-02T03:04:05",
+    "lastModifiedBy": "u-1",
+    "version": 3
+  }
+}
