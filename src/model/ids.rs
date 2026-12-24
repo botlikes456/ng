@@ -126,3 +126,11 @@ define_id!(
     /// Identifier of a stored operation.
     OperationId
 );
+define_id!(
+    /// Identifier of a topic snapshot scheduler.
+    TopicSnapshotSchedulerId
+);
+define_id!(
+    /// Identifier of a topic snapshot job lock.
+    TopicSnapshotJobLockId
+);

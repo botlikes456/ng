@@ -207,6 +207,8 @@ async fn monitor_log_evidence(storage: Arc<dyn Storage>) {
         "data_sources",
         "pipelines",
         "topics",
+        "topic_snapshot_schedulers",
+        "topic_snapshot_job_locks",
     ];
     for table in tables {
         drop_table_if_exists(&storage, table).await;

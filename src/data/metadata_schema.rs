@@ -106,11 +106,72 @@ pub fn key_stores_table_spec() -> TableSpec {
     .primary_key(vec!["tenant_id".to_string(), "key_type".to_string()])
 }
 
+pub fn topic_snapshot_schedulers_table_spec() -> TableSpec {
+    TableSpec::new(
+        TableRef::new("topic_snapshot_schedulers"),
+        vec![
+            ColumnSpec::new("scheduler_id", varchar(50)).not_null(),
+            ColumnSpec::new("topic_id", varchar(50)).not_null(),
+            ColumnSpec::new("target_topic_name", varchar(255)),
+            ColumnSpec::new("target_topic_id", varchar(50)),
+            ColumnSpec::new("pipeline_id", varchar(50)),
+            ColumnSpec::new("frequency", varchar(20)).not_null(),
+            ColumnSpec::new("filter", ColumnType::Json),
+            ColumnSpec::new("weekday", varchar(20)),
+            ColumnSpec::new("day", varchar(20)),
+            ColumnSpec::new("hour", ColumnType::Integer),
+            ColumnSpec::new("minute", ColumnType::Integer),
+            ColumnSpec::new("enabled", ColumnType::Boolean).not_null(),
+            ColumnSpec::new("tenant_id", varchar(50)).not_null(),
+            ColumnSpec::new("created_at", ColumnType::DateTime),
+            ColumnSpec::new("created_by", varchar(50)),
+            ColumnSpec::new("last_modified_at", ColumnType::DateTime),
+            ColumnSpec::new("last_modified_by", varchar(50)),
+            ColumnSpec::new("version", ColumnType::Integer).not_null(),
+        ],
+    )
+    .primary_key(vec!["scheduler_id".to_string()])
+    .indexes(vec![IndexSpec::new(
+        Some("i_snapshot_schedulers_tenant_id".to_string()),
+        vec!["tenant_id".to_string()],
+        false,
+    )])
+}
+
+pub fn topic_snapshot_job_locks_table_spec() -> TableSpec {
+    TableSpec::new(
+        TableRef::new("topic_snapshot_job_locks"),
+        vec![
+            ColumnSpec::new("lock_id", varchar(50)).not_null(),
+            ColumnSpec::new("tenant_id", varchar(50)).not_null(),
+            ColumnSpec::new("scheduler_id", varchar(50)).not_null(),
+            ColumnSpec::new("frequency", varchar(20)).not_null(),
+            ColumnSpec::new("process_date", ColumnType::Date).not_null(),
+            ColumnSpec::new("row_count", ColumnType::Integer).not_null(),
+            ColumnSpec::new("status", varchar(20)).not_null(),
+            ColumnSpec::new("user_id", varchar(50)),
+            ColumnSpec::new("created_at", ColumnType::DateTime),
+        ],
+    )
+    .primary_key(vec!["lock_id".to_string()])
+    .indexes(vec![IndexSpec::new(
+        Some("u_snapshot_locks_scheduler_frequency_date".to_string()),
+        vec![
+            "scheduler_id".to_string(),
+            "frequency".to_string(),
+            "process_date".to_string(),
+        ],
+        true,
+    )])
+}
+
 pub fn metadata_table_specs() -> Vec<TableSpec> {
     vec![
         topics_table_spec(),
         pipelines_table_spec(),
         data_sources_table_spec(),
         key_stores_table_spec(),
+        topic_snapshot_schedulers_table_spec(),
+        topic_snapshot_job_locks_table_spec(),
     ]
 }

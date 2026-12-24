@@ -1,3 +1,5 @@
+pub mod builtin;
+
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -147,3 +149,9 @@ impl ExternalWriterRegistry {
             .contains_key(writer_id)
     }
 }
+
+pub use builtin::{
+    ELASTIC_SEARCH_WRITER_TYPE, ElasticSearchExternalWriter, KAFKA_WRITER_TYPE,
+    KafkaExternalWriter, STANDARD_WRITER_TYPE, StandardExternalWriter, register_prebuilt_writers,
+    standard_writer_timeout_from_config,
+};

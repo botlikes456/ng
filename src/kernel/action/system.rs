@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::kernel::action::{ActionExecution, touched_value};
 use crate::kernel::compile::CompiledAction;
 use crate::kernel::error::KernelError;
@@ -101,7 +103,23 @@ pub async fn run_system_action(
                 previous_data: cloned.previous_data,
                 variables: Some(cloned.variables),
             };
-            writer.run(params).await?;
+            let timeout_secs = exec.config.standard_writer_timeout_secs;
+            if timeout_secs == 0 {
+                writer.run(params).await?;
+            } else {
+                match tokio::time::timeout(Duration::from_secs(timeout_secs), writer.run(params))
+                    .await
+                {
+                    Ok(result) => {
+                        result?;
+                    }
+                    Err(_) => {
+                        return Err(KernelError::writer(format!(
+                            "external writer timed out after {timeout_secs}s"
+                        )));
+                    }
+                }
+            }
             Ok(())
         }
         _ => Err(KernelError::action("", "action is not a system action")),

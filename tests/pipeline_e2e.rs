@@ -1211,6 +1211,8 @@ async fn default_monitor_log_sink_writes_raw_monitor_topic() {
 struct FlakyStorage {
     inner: Arc<MemoryStorage>,
     fail_updates: AtomicUsize,
+    delete_calls: AtomicUsize,
+    fail_delete_from: AtomicUsize,
 }
 
 impl FlakyStorage {
@@ -1218,7 +1220,14 @@ impl FlakyStorage {
         Self {
             inner: Arc::new(inner),
             fail_updates: AtomicUsize::new(0),
+            delete_calls: AtomicUsize::new(0),
+            fail_delete_from: AtomicUsize::new(usize::MAX),
         }
+    }
+
+    fn fail_delete_after(&self, allowed: usize) {
+        self.fail_delete_from
+            .store(allowed.saturating_add(1), Ordering::SeqCst);
     }
 }
 
@@ -1277,6 +1286,10 @@ impl StorageOps for FlakyStorage {
     }
 
     async fn delete(&self, request: &ng::storage::DeleteRequest) -> Result<u64, StorageError> {
+        let call = self.delete_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call >= self.fail_delete_from.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
         self.inner.delete(request).await
     }
 }
@@ -1513,4 +1526,257 @@ async fn insert_or_merge_retries_optimistic_conflict_and_force_locks() {
         );
         assert_eq!(rows[0].get("version_"), Some(&Value::Int(2)));
     }
+}
+
+#[tokio::test]
+async fn non_versioned_update_failure_returns_action_error_without_retry() {
+    let mut config = KernelConfig::default();
+    config.retry.enabled = true;
+    config.retry.times = 3;
+    config.retry.base_interval_ms = 1;
+    config.retry.minimum_interval_ms = 1;
+    config.retry.jitter_ratio = 0.0;
+    let flaky = Arc::new(FlakyStorage::new(MemoryStorage::new()));
+    flaky.fail_updates.store(1, Ordering::SeqCst);
+    let harness = setup_with_storage(flaky.clone(), config).await;
+    let mut events = topic(
+        "events",
+        TopicType::Distinct,
+        vec![
+            factor("key", FactorType::Text),
+            factor("amount", FactorType::Number),
+        ],
+    );
+    events = harness
+        .topics
+        .create(&mut events, &harness.context)
+        .await
+        .unwrap();
+    let mut target = topic(
+        "non_versioned_target",
+        TopicType::Distinct,
+        vec![
+            factor("key", FactorType::Text),
+            factor("total", FactorType::Number),
+        ],
+    );
+    target = harness
+        .topics
+        .create(&mut target, &harness.context)
+        .await
+        .unwrap();
+    let mut seed = Row::new();
+    seed.insert("key".to_string(), Value::String("k".into()));
+    seed.insert("total".to_string(), Value::Decimal(BigDecimal::from(1)));
+    harness
+        .runtime
+        .topic_data_service(
+            &harness
+                .topics
+                .schema_by_id(&target.topic_id)
+                .await
+                .unwrap()
+                .unwrap(),
+            &harness.context,
+        )
+        .await
+        .unwrap()
+        .insert(&mut seed)
+        .await
+        .unwrap();
+    let by = joint_and(vec![expression(
+        Parameter::topic_factor(target.topic_id.clone(), factor_id(&target, "key")),
+        ng::model::ParameterExpressionOperator::Equals,
+        Some(Parameter::topic_factor(
+            events.topic_id.clone(),
+            factor_id(&events, "key"),
+        )),
+    )]);
+    let mut pipeline = Pipeline {
+        topic_id: events.topic_id.clone(),
+        name: "non-versioned-update".into(),
+        trigger_type: Some(PipelineTriggerType::InsertOrMerge),
+        enabled: Some(true),
+        stages: vec![PipelineStage {
+            name: "s".into(),
+            units: vec![PipelineUnit {
+                name: "u".into(),
+                actions: vec![PipelineAction::InsertOrMergeRow {
+                    action_id: Default::default(),
+                    topic_id: target.topic_id.clone(),
+                    by: Some(by),
+                    accumulate_mode: AccumulateMode::Standard,
+                    mapping: vec![MappingFactor {
+                        source: Some(Parameter::topic_factor(
+                            events.topic_id.clone(),
+                            factor_id(&events, "amount"),
+                        )),
+                        factor_id: factor_id(&target, "total").into(),
+                        arithmetic: Some(ng::model::AggregateArithmetic::Sum),
+                    }],
+                }],
+                ..PipelineUnit::default()
+            }],
+            ..PipelineStage::default()
+        }],
+        ..Pipeline::default()
+    };
+    harness
+        .pipelines
+        .create(&mut pipeline, &harness.context)
+        .await
+        .unwrap();
+    let mut row = Row::new();
+    row.insert("key".to_string(), Value::String("k".into()));
+    row.insert("amount".to_string(), Value::Decimal(BigDecimal::from(5)));
+    let before = harness.sink.logs().len();
+    harness
+        .engine
+        .trigger(TriggerRequest::insert_by_name("events", row, "tenant-1"))
+        .await
+        .unwrap();
+    let logs = harness.sink.logs();
+    let log = logs.into_iter().nth(before).unwrap();
+    assert_eq!(log.status, Some(MonitorLogStatus::Error));
+    let action = &log.stages.as_ref().unwrap()[0].units.as_ref().unwrap()[0].actions[0];
+    assert!(
+        action
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Data not found on do update"),
+        "{:?}",
+        action.error
+    );
+    // Update was attempted only once; non-versioned updates are not retried.
+    let schema = harness
+        .topics
+        .schema_by_id(&target.topic_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let service = ng::data::TopicDataService::with_storage(
+        schema,
+        harness.data_storage.clone(),
+        None,
+        harness.context.clone(),
+    );
+    let rows = service.find(&Criteria::empty()).await.unwrap();
+    assert_eq!(
+        rows[0].get("total"),
+        Some(&Value::Decimal(BigDecimal::from(1)))
+    );
+}
+
+#[tokio::test]
+async fn delete_rows_stops_on_first_failed_optimistic_delete() {
+    let flaky = Arc::new(FlakyStorage::new(MemoryStorage::new()));
+    flaky.fail_delete_after(1);
+    let harness = setup_with_storage(flaky.clone(), KernelConfig::default()).await;
+    let mut target = topic(
+        "delete_target",
+        TopicType::Distinct,
+        vec![factor("key", FactorType::Text)],
+    );
+    target = harness
+        .topics
+        .create(&mut target, &harness.context)
+        .await
+        .unwrap();
+    let target_schema = harness
+        .topics
+        .schema_by_id(&target.topic_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let target_service = ng::data::TopicDataService::with_storage(
+        target_schema,
+        harness.data_storage.clone(),
+        None,
+        harness.context.clone(),
+    );
+    for _ in 0..2 {
+        let mut row = Row::new();
+        row.insert("key".to_string(), Value::String("e".into()));
+        target_service.insert(&mut row).await.unwrap();
+    }
+    let mut request = topic(
+        "delete_request",
+        TopicType::Distinct,
+        vec![factor("key", FactorType::Text)],
+    );
+    request = harness
+        .topics
+        .create(&mut request, &harness.context)
+        .await
+        .unwrap();
+    let by = joint_and(vec![expression(
+        Parameter::topic_factor(target.topic_id.clone(), factor_id(&target, "key")),
+        ng::model::ParameterExpressionOperator::Equals,
+        Some(Parameter::topic_factor(
+            request.topic_id.clone(),
+            factor_id(&request, "key"),
+        )),
+    )]);
+    let mut pipeline = Pipeline {
+        topic_id: request.topic_id.clone(),
+        name: "bulk-delete-fail".into(),
+        trigger_type: Some(PipelineTriggerType::Insert),
+        enabled: Some(true),
+        stages: vec![PipelineStage {
+            name: "s".into(),
+            units: vec![PipelineUnit {
+                name: "u".into(),
+                actions: vec![PipelineAction::DeleteRows {
+                    action_id: Default::default(),
+                    topic_id: target.topic_id.clone(),
+                    by: Some(by),
+                }],
+                ..PipelineUnit::default()
+            }],
+            ..PipelineStage::default()
+        }],
+        ..Pipeline::default()
+    };
+    harness
+        .pipelines
+        .create(&mut pipeline, &harness.context)
+        .await
+        .unwrap();
+    let mut row = Row::new();
+    row.insert("key".to_string(), Value::String("e".into()));
+    let before = harness.sink.logs().len();
+    harness
+        .engine
+        .trigger(TriggerRequest::insert_by_name(
+            "delete_request",
+            row,
+            "tenant-1",
+        ))
+        .await
+        .unwrap();
+    let log = harness.sink.logs().into_iter().nth(before).unwrap();
+    assert_eq!(log.status, Some(MonitorLogStatus::Error));
+    let action = &log.stages.as_ref().unwrap()[0].units.as_ref().unwrap()[0].actions[0];
+    assert_eq!(action.delete_count, 1);
+    assert_eq!(
+        action.touched.as_ref().unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        action
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("bulk deletion stopped"),
+        "{:?}",
+        action.error
+    );
+    // One row was deleted, one remains.
+    let remaining = target_service.find(&Criteria::empty()).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    let _ = flaky;
 }
