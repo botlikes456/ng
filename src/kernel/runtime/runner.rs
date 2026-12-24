@@ -6,7 +6,8 @@ use tokio::task::JoinSet;
 use crate::data::DataContext;
 use crate::data::storage_bridge::PipelineVariables;
 use crate::kernel::action::{
-    ActionExecution, TriggeredPipeline, create_action_log, execute_action,
+    ActionExecution, TriggeredPipeline, create_action_log, create_action_log_without_uid,
+    execute_action,
 };
 use crate::kernel::compile::{CompiledPipeline, CompiledStage, CompiledUnit};
 use crate::kernel::config::{KernelConfig, LoopExecutionMode};
@@ -34,7 +35,7 @@ pub async fn run_pipeline(
     let started = Instant::now();
     let start_time = data_context.clock.now();
     let mut monitor_log = PipelineMonitorLog {
-        uid: Some(data_context.ids.next_id().to_string()),
+        uid: Some(data_context.ids.next_id().await?.to_string()),
         trace_id: Some(context.trace_id.clone()),
         pipeline_id: Some(compiled.pipeline.pipeline_id.clone()),
         topic_id: Some(compiled.trigger_topic_id.clone()),
@@ -50,7 +51,7 @@ pub async fn run_pipeline(
         prerequisite_defined_as: Some(compiled.prerequisite_defined_as.clone()),
     };
     let prerequisite_result = match &compiled.prerequisite {
-        Some(condition) => condition.evaluate(&variables, &data_context),
+        Some(condition) => condition.evaluate(&variables, &data_context).await,
         None => Ok(true),
     };
     match prerequisite_result {
@@ -127,7 +128,7 @@ async fn run_stage(
         prerequisite_defined_as: Some(stage.prerequisite_defined_as.clone()),
     };
     let prerequisite_result = match &stage.prerequisite {
-        Some(condition) => condition.evaluate(&variables, &data_context),
+        Some(condition) => condition.evaluate(&variables, &data_context).await,
         None => Ok(true),
     };
     let success;
@@ -381,7 +382,7 @@ async fn run_single_unit(request: SingleUnitRequest) -> SingleUnitResult {
         prerequisite_defined_as: None,
     };
     let prerequisite_result = match &unit.prerequisite {
-        Some(condition) => condition.evaluate(&variables, &data_context),
+        Some(condition) => condition.evaluate(&variables, &data_context).await,
         None => Ok(true),
     };
     let mut success = true;
@@ -399,7 +400,17 @@ async fn run_single_unit(request: SingleUnitRequest) -> SingleUnitResult {
             log.prerequisite = Some(true);
             let mut all_success = true;
             for action in &unit.actions {
-                let mut action_log = create_action_log(action.as_ref(), &data_context);
+                let mut action_log = match create_action_log(action.as_ref(), &data_context).await {
+                    Ok(log) => log,
+                    Err(error) => {
+                        let mut failed = create_action_log_without_uid(action.as_ref());
+                        failed.status = Some(MonitorLogStatus::Error);
+                        failed.error = Some(error.to_string());
+                        log.actions.push(failed);
+                        all_success = false;
+                        break;
+                    }
+                };
                 let action_success = execute_action(
                     action.as_ref(),
                     &mut ActionExecution {

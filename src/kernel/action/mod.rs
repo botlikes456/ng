@@ -32,9 +32,9 @@ pub struct ActionExecution<'a> {
     pub config: &'a KernelConfig,
 }
 
-pub fn create_action_log(action: &CompiledAction, ctx: &DataContext) -> MonitorLogAction {
+pub fn create_action_log_without_uid(action: &CompiledAction) -> MonitorLogAction {
     MonitorLogAction {
-        uid: ctx.ids.next_id().to_string(),
+        uid: String::new(),
         action_id: action.action_id().clone(),
         action_type: Some(action.action_type()),
         status: None,
@@ -50,6 +50,15 @@ pub fn create_action_log(action: &CompiledAction, ctx: &DataContext) -> MonitorL
         find_by: None,
         touched: None,
     }
+}
+
+pub async fn create_action_log(
+    action: &CompiledAction,
+    ctx: &DataContext,
+) -> Result<MonitorLogAction, crate::data::DataError> {
+    let mut log = create_action_log_without_uid(action);
+    log.uid = ctx.ids.next_id().await?.to_string();
+    Ok(log)
 }
 
 pub async fn execute_action(action: &CompiledAction, exec: &mut ActionExecution<'_>) -> bool {

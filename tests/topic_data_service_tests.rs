@@ -9,9 +9,7 @@ use ng::data::{
     DataContext, FixedClock, Principal, SequenceIdGenerator, TopicDataService, TopicSchema,
     build_topic_table_spec,
 };
-use ng::model::{
-    Factor, FactorEncryptMethod, FactorType, Row, Topic, TopicKind, TopicType, Value,
-};
+use ng::model::{Factor, FactorEncryptMethod, FactorType, Row, Topic, TopicKind, TopicType, Value};
 use ng::storage::{Criteria, Pageable, SchemaChange, Storage};
 
 fn context(next_id: i64) -> DataContext {

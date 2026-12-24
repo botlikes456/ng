@@ -24,7 +24,7 @@ pub async fn run_delete_action(
             by,
             ..
         } => {
-            let criteria = by.to_criteria(variables, data_context)?;
+            let criteria = by.to_criteria(variables, data_context).await?;
             set_find_by(log, &criteria);
             let service = runtime.topic_data_service(schema, data_context).await?;
             let rows = service.find(&criteria).await?;
@@ -58,7 +58,7 @@ pub async fn run_delete_action(
             by,
             ..
         } => {
-            let criteria = by.to_criteria(variables, data_context)?;
+            let criteria = by.to_criteria(variables, data_context).await?;
             set_find_by(log, &criteria);
             let service = runtime.topic_data_service(schema, data_context).await?;
             let rows = service.find(&criteria).await?;

@@ -343,11 +343,15 @@ impl TopicSchema {
         Ok(())
     }
 
-    pub fn aid_hierarchy(&self, row: &mut Row, ids: &dyn IdGenerator) -> Result<(), DataError> {
+    pub async fn aid_hierarchy(
+        &self,
+        row: &mut Row,
+        ids: &dyn IdGenerator,
+    ) -> Result<(), DataError> {
         if !self.should_aid_hierarchy() {
             return Ok(());
         }
-        aid_object(row, &[], ids)
+        aid_object(row, &[], ids).await
     }
 
     pub fn flatten(&self, row: &mut Row) {
@@ -373,7 +377,7 @@ impl TopicSchema {
         self.initialize_default_values(row)?;
         self.cast_date_or_time(row)?;
         self.encrypt(row, ctx).await?;
-        self.aid_hierarchy(row, ctx.ids.as_ref())?;
+        self.aid_hierarchy(row, ctx.ids.as_ref()).await?;
         self.flatten(row);
         Ok(())
     }
@@ -597,12 +601,12 @@ fn apply_ancestor_aid_id(
     used.insert(name);
 }
 
-fn aid_object(
+async fn aid_object(
     object: &mut IndexMap<String, Value>,
     ancestors: &[Ancestor],
     ids: &dyn IdGenerator,
 ) -> Result<(), DataError> {
-    let aid_me = ids.next_id();
+    let aid_me = ids.next_id().await?;
     object.insert(AID_ME.to_string(), Value::Int(aid_me));
     let my_hierarchy_number = ancestors.len();
     let mut used = HashSet::new();
@@ -618,8 +622,8 @@ fn aid_object(
         });
         if let Some(value) = object.get_mut(&key) {
             match value {
-                Value::Object(inner) => aid_object(inner, &my_ancestors, ids)?,
-                Value::Array(items) => aid_array(items, &my_ancestors, ids)?,
+                Value::Object(inner) => Box::pin(aid_object(inner, &my_ancestors, ids)).await?,
+                Value::Array(items) => Box::pin(aid_array(items, &my_ancestors, ids)).await?,
                 _ => {}
             }
         }
@@ -627,15 +631,15 @@ fn aid_object(
     Ok(())
 }
 
-fn aid_array(
+async fn aid_array(
     items: &mut Vec<Value>,
     ancestors: &[Ancestor],
     ids: &dyn IdGenerator,
 ) -> Result<(), DataError> {
     for item in items {
         match item {
-            Value::Object(map) => aid_object(map, ancestors, ids)?,
-            Value::Array(inner) => aid_array(inner, ancestors, ids)?,
+            Value::Object(map) => Box::pin(aid_object(map, ancestors, ids)).await?,
+            Value::Array(inner) => Box::pin(aid_array(inner, ancestors, ids)).await?,
             _ => {}
         }
     }

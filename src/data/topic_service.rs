@@ -58,19 +58,21 @@ impl TopicService {
         Ok(schema)
     }
 
-    fn assign_ids(&self, topic: &mut Topic, ctx: &DataContext) {
+    async fn assign_ids(&self, topic: &mut Topic, ctx: &DataContext) -> Result<(), DataError> {
         if topic.topic_id.is_blank() {
-            topic.topic_id = TopicId::new(ctx.ids.next_id().to_string());
+            topic.topic_id = TopicId::new(ctx.ids.next_id().await?.to_string());
         }
         for factor in &mut topic.factors {
             if factor.factor_id.is_blank() {
-                factor.factor_id = crate::model::FactorId::new(ctx.ids.next_id().to_string());
+                factor.factor_id =
+                    crate::model::FactorId::new(ctx.ids.next_id().await?.to_string());
             }
         }
+        Ok(())
     }
 
     pub async fn create(&self, topic: &mut Topic, ctx: &DataContext) -> Result<Topic, DataError> {
-        self.assign_ids(topic, ctx);
+        self.assign_ids(topic, ctx).await?;
         topic.tenant_id = ctx.tenant_id().clone();
         let now = ctx.clock.now();
         topic.version = 1;
@@ -120,7 +122,7 @@ impl TopicService {
                 version: existing.version,
             });
         }
-        self.assign_ids(topic, ctx);
+        self.assign_ids(topic, ctx).await?;
         topic.tenant_id = existing.tenant_id.clone();
         topic.created_at = existing.created_at;
         topic.created_by = existing.created_by.clone();

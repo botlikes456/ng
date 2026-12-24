@@ -21,7 +21,7 @@ pub async fn run_system_action(
         } => {
             log.prerequisite_defined_as = Some(prerequisite_defined_as.clone());
             let should_run = match prerequisite {
-                Some(condition) => condition.evaluate(variables, data_context)?,
+                Some(condition) => condition.evaluate(variables, data_context).await?,
                 None => true,
             };
             log.prerequisite = Some(should_run);
@@ -29,7 +29,7 @@ pub async fn run_system_action(
                 log.status = Some(MonitorLogStatus::Done);
                 return Ok(());
             }
-            let value = message.evaluate(variables, data_context)?;
+            let value = message.evaluate(variables, data_context).await?;
             touched_value(log, &value);
             tracing::warn!(
                 severity = ?severity,
@@ -44,7 +44,7 @@ pub async fn run_system_action(
             source_constant,
             ..
         } => {
-            let value = source.evaluate(variables, data_context)?;
+            let value = source.evaluate(variables, data_context).await?;
             touched_value(log, &value);
             match source_constant {
                 Some(raw) if !raw.trim().is_empty() => {

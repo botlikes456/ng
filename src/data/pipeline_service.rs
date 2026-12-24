@@ -29,27 +29,34 @@ impl PipelineService {
         &self.storage
     }
 
-    fn assign_ids(&self, pipeline: &mut Pipeline, ctx: &DataContext) {
+    async fn assign_ids(
+        &self,
+        pipeline: &mut Pipeline,
+        ctx: &DataContext,
+    ) -> Result<(), DataError> {
         if pipeline.pipeline_id.is_blank() {
-            pipeline.pipeline_id = PipelineId::new(ctx.ids.next_id().to_string());
+            pipeline.pipeline_id = PipelineId::new(ctx.ids.next_id().await?.to_string());
         }
         for stage in &mut pipeline.stages {
             if stage.stage_id.is_blank() {
-                stage.stage_id = crate::model::PipelineStageId::new(ctx.ids.next_id().to_string());
+                stage.stage_id =
+                    crate::model::PipelineStageId::new(ctx.ids.next_id().await?.to_string());
             }
             for unit in &mut stage.units {
                 if unit.unit_id.is_blank() {
-                    unit.unit_id = crate::model::PipelineUnitId::new(ctx.ids.next_id().to_string());
+                    unit.unit_id =
+                        crate::model::PipelineUnitId::new(ctx.ids.next_id().await?.to_string());
                 }
                 for action in &mut unit.actions {
                     if action.action_id().is_blank() {
                         action.set_action_id(crate::model::PipelineActionId::new(
-                            ctx.ids.next_id().to_string(),
+                            ctx.ids.next_id().await?.to_string(),
                         ));
                     }
                 }
             }
         }
+        Ok(())
     }
 
     pub async fn create(
@@ -63,7 +70,7 @@ impl PipelineService {
         if pipeline.name.trim().is_empty() {
             return Err(DataError::invalid_data("pipeline name is required"));
         }
-        self.assign_ids(pipeline, ctx);
+        self.assign_ids(pipeline, ctx).await?;
         pipeline.tenant_id = ctx.tenant_id().clone();
         let now = ctx.clock.now();
         pipeline.version = 1;
@@ -106,7 +113,7 @@ impl PipelineService {
                 version: existing.version,
             });
         }
-        self.assign_ids(pipeline, ctx);
+        self.assign_ids(pipeline, ctx).await?;
         pipeline.tenant_id = existing.tenant_id.clone();
         pipeline.created_at = existing.created_at;
         pipeline.created_by = existing.created_by.clone();

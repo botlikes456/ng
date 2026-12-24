@@ -255,7 +255,7 @@ fn validate_computed_arity(
 }
 
 impl CompiledParameter {
-    pub fn evaluate(
+    pub async fn evaluate(
         &self,
         variables: &PipelineVariables,
         ctx: &DataContext,
@@ -270,6 +270,7 @@ impl CompiledParameter {
                         None => Ok(Value::String(segment.prefix.clone())),
                         Some(variable) => {
                             evaluate_constant_segment(&segment.prefix, variable, variables, ctx)
+                                .await
                         }
                     }
                 } else {
@@ -277,12 +278,10 @@ impl CompiledParameter {
                     for segment in segments {
                         let value = match &segment.variable {
                             None => Value::String(segment.prefix.clone()),
-                            Some(variable) => evaluate_constant_segment(
-                                &segment.prefix,
-                                variable,
-                                variables,
-                                ctx,
-                            )?,
+                            Some(variable) => {
+                                evaluate_constant_segment(&segment.prefix, variable, variables, ctx)
+                                    .await?
+                            }
                         };
                         if !value.is_null() {
                             output.push_str(&value.to_string());
@@ -315,33 +314,33 @@ impl CompiledParameter {
             } => {
                 if *compute_type == ParameterComputeType::CaseThen {
                     for (condition, parameter) in case_routes {
-                        if condition.evaluate(variables, ctx)? {
-                            return parameter.evaluate(variables, ctx);
+                        if Box::pin(condition.evaluate(variables, ctx)).await? {
+                            return Box::pin(parameter.evaluate(variables, ctx)).await;
                         }
                     }
                     return match otherwise {
-                        Some(parameter) => parameter.evaluate(variables, ctx),
+                        Some(parameter) => Box::pin(parameter.evaluate(variables, ctx)).await,
                         None => Ok(Value::Null),
                     };
                 }
-                let values = parameters
-                    .iter()
-                    .map(|parameter| parameter.evaluate(variables, ctx))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut values = Vec::with_capacity(parameters.len());
+                for parameter in parameters {
+                    values.push(Box::pin(parameter.evaluate(variables, ctx)).await?);
+                }
                 evaluate_computed_parameter(*compute_type, &values)
             }
         }
     }
 }
 
-fn evaluate_constant_segment(
+async fn evaluate_constant_segment(
     prefix: &str,
     variable: &str,
     variables: &PipelineVariables,
     ctx: &DataContext,
 ) -> Result<Value, DataError> {
     if variable == "&nextSeq" {
-        let value = Value::Int(ctx.ids.next_id());
+        let value = Value::Int(ctx.ids.next_id().await?);
         return Ok(apply_string_prefix(prefix, value));
     }
     if variable == "&now" {

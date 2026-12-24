@@ -27,7 +27,7 @@ pub async fn run_insert_or_merge(
     let mut times: u32 = 0;
     let mut is_insert_allowed = allow_insert;
     loop {
-        let criteria = by.to_criteria(exec.variables, data_context)?;
+        let criteria = by.to_criteria(exec.variables, data_context).await?;
         set_find_by(exec.log, &criteria);
         let rows = service.find(&criteria).await?;
         match rows.len() {

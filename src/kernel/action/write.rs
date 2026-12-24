@@ -38,7 +38,7 @@ pub(crate) async fn prepare_insert_data(
     variables: &PipelineVariables,
     ctx: &DataContext,
 ) -> Result<Row, KernelError> {
-    let mut data = mapping.run(None, variables, ctx)?;
+    let mut data = mapping.run(None, variables, ctx).await?;
     schema.initialize_default_values(&mut data)?;
     schema.cast_date_or_time(&mut data)?;
     schema.encrypt(&mut data, ctx).await?;
@@ -52,7 +52,7 @@ pub(crate) async fn prepare_update_data(
     variables: &PipelineVariables,
     ctx: &DataContext,
 ) -> Result<Row, KernelError> {
-    let updated = mapping.run(Some(original), variables, ctx)?;
+    let updated = mapping.run(Some(original), variables, ctx).await?;
     let mut merged = merge_rows(original, &updated);
     schema.initialize_default_values(&mut merged)?;
     schema.cast_date_or_time(&mut merged)?;
@@ -60,14 +60,14 @@ pub(crate) async fn prepare_update_data(
     Ok(merged)
 }
 
-pub(crate) fn assign_create_columns(
+pub(crate) async fn assign_create_columns(
     data: &mut Row,
     tenant_id: &str,
     ids: &dyn crate::data::IdGenerator,
     clock: &dyn crate::data::Clock,
     versioned: bool,
-) -> i64 {
-    let id = ids.next_id();
+) -> Result<i64, DataError> {
+    let id = ids.next_id().await?;
     let now = clock.now();
     data.insert("id_".to_string(), Value::Int(id));
     data.insert(
@@ -79,7 +79,7 @@ pub(crate) fn assign_create_columns(
     if versioned {
         data.insert("version_".to_string(), Value::Int(1));
     }
-    id
+    Ok(id)
 }
 
 fn is_unique_conflict(error: &DataError) -> bool {
@@ -110,7 +110,8 @@ pub(crate) async fn do_insert_into(
         ctx.ids.as_ref(),
         ctx.clock.as_ref(),
         service.is_versioned(),
-    );
+    )
+    .await?;
     let row = service.shaper().serialize(&data);
     match service.storage().insert(service.table(), &row).await {
         Ok(()) => {
@@ -176,7 +177,7 @@ pub(crate) async fn insert_or_merge_locked(
     let variables = &*exec.variables;
     let log = &mut *exec.log;
     let triggered = &mut *exec.triggered;
-    let criteria = by.to_criteria(variables, ctx)?;
+    let criteria = by.to_criteria(variables, ctx).await?;
     let rows = session
         .find(&crate::storage::FindRequest::new(service.table().clone()).criteria(criteria))
         .await?;
@@ -199,7 +200,8 @@ pub(crate) async fn insert_or_merge_locked(
                 ctx.ids.as_ref(),
                 ctx.clock.as_ref(),
                 service.is_versioned(),
-            );
+            )
+            .await?;
             let storage_row = service.shaper().serialize(&data);
             session.insert(service.table(), &storage_row).await?;
             log.insert_count = 1;

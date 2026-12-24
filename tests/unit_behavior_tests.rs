@@ -24,22 +24,21 @@ impl MillisTimeSource for TestMillisSource {
     }
 }
 
-#[test]
-fn snowflake_layout_and_sequence_are_deterministic() {
+#[tokio::test]
+async fn snowflake_layout_and_sequence_are_deterministic() {
     let millis = Arc::new(AtomicI64::new(TWEPOCH + 1000));
     let generator =
-        SnowflakeIdGenerator::with_source(1, 2, Box::new(TestMillisSource(millis.clone())))
-            .unwrap();
-    let first = generator.next_id();
-    let second = generator.next_id();
-    let base = (1000i64 << 22) | (1i64 << 20) | (2i64 << 10);
+        SnowflakeIdGenerator::with_source(2, Box::new(TestMillisSource(millis.clone()))).unwrap();
+    let first = generator.next_id().await.unwrap();
+    let second = generator.next_id().await.unwrap();
+    let base = (1000i64 << 22) | (2i64 << 10);
     assert_eq!(first, base);
     assert_eq!(second, base | 1);
     millis.store(TWEPOCH + 1001, Ordering::SeqCst);
-    let third = generator.next_id();
-    assert_eq!(third, (1001i64 << 22) | (1i64 << 20) | (2i64 << 10));
-    assert!(SnowflakeIdGenerator::new(4, 0).is_err());
-    assert!(SnowflakeIdGenerator::new(0, 1024).is_err());
+    let third = generator.next_id().await.unwrap();
+    assert_eq!(third, (1001i64 << 22) | (2i64 << 10));
+    assert!(SnowflakeIdGenerator::new(4096).is_err());
+    assert!(SnowflakeIdGenerator::new(4095).is_ok());
     let _ = FixedMillisTimeSource::new(TWEPOCH);
 }
 

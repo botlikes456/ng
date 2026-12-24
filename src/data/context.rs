@@ -96,7 +96,7 @@ pub struct DataContext {
 
 impl DataContext {
     pub fn new(principal: Principal) -> Self {
-        let ids = SnowflakeIdGenerator::new(0, 0)
+        let ids = SnowflakeIdGenerator::new(0)
             .map(|generator| Arc::new(generator) as Arc<dyn IdGenerator>)
             .unwrap_or_else(|_| Arc::new(super::internal_id::SequenceIdGenerator::new(1)));
         Self {

@@ -94,7 +94,7 @@ pub fn compile_memory_condition(
 }
 
 impl CompiledCondition {
-    pub fn evaluate(
+    pub async fn evaluate(
         &self,
         variables: &PipelineVariables,
         ctx: &DataContext,
@@ -103,7 +103,7 @@ impl CompiledCondition {
             Self::Joint { op, children } => match op {
                 ParameterJointType::And => {
                     for child in children {
-                        if !child.evaluate(variables, ctx)? {
+                        if !Box::pin(child.evaluate(variables, ctx)).await? {
                             return Ok(false);
                         }
                     }
@@ -111,7 +111,7 @@ impl CompiledCondition {
                 }
                 ParameterJointType::Or => {
                     for child in children {
-                        if child.evaluate(variables, ctx)? {
+                        if Box::pin(child.evaluate(variables, ctx)).await? {
                             return Ok(true);
                         }
                     }
@@ -123,7 +123,7 @@ impl CompiledCondition {
                 operator,
                 right,
             } => {
-                let left_value = left.evaluate(variables, ctx)?;
+                let left_value = left.evaluate(variables, ctx).await?;
                 if *operator == ParameterExpressionOperator::Empty {
                     return Ok(is_empty(&left_value));
                 }
@@ -135,7 +135,8 @@ impl CompiledCondition {
                     .ok_or_else(|| {
                         DataError::invalid_data("condition right parameter is required")
                     })?
-                    .evaluate(variables, ctx)?;
+                    .evaluate(variables, ctx)
+                    .await?;
                 match operator {
                     ParameterExpressionOperator::Equals => {
                         Ok(value_equals(&left_value, &right_value))
@@ -576,34 +577,37 @@ fn map_computed_op(compute_type: ParameterComputeType) -> Result<ComputedOp, Dat
 }
 
 impl StorageCondition {
-    pub fn to_criteria(
+    pub async fn to_criteria(
         &self,
         variables: &PipelineVariables,
         ctx: &DataContext,
     ) -> Result<Criteria, DataError> {
-        let condition = self.to_condition(variables, ctx)?;
+        let condition = self.to_condition(variables, ctx).await?;
         Ok(Criteria::single(condition))
     }
 
-    pub fn to_condition(
+    pub async fn to_condition(
         &self,
         variables: &PipelineVariables,
         ctx: &DataContext,
     ) -> Result<Condition, DataError> {
         match &self.kind {
             StorageConditionKind::Joint { op, children } => {
-                let children = children
-                    .iter()
-                    .map(|child| child.to_condition(variables, ctx))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Condition::Joint(Joint { op: *op, children }))
+                let mut compiled_children = Vec::with_capacity(children.len());
+                for child in children {
+                    compiled_children.push(Box::pin(child.to_condition(variables, ctx)).await?);
+                }
+                Ok(Condition::Joint(Joint {
+                    op: *op,
+                    children: compiled_children,
+                }))
             }
             StorageConditionKind::Expression {
                 left,
                 operator,
                 right,
             } => {
-                let left = left.to_literal(variables, ctx)?;
+                let left = left.to_literal(variables, ctx).await?;
                 let (op, right) = match operator {
                     ParameterExpressionOperator::Empty => (CriteriaOp::IsEmpty, None),
                     ParameterExpressionOperator::NotEmpty => (CriteriaOp::IsNotEmpty, None),
@@ -615,7 +619,8 @@ impl StorageCondition {
                                 .ok_or_else(|| {
                                     DataError::invalid_data("right operand is required")
                                 })?
-                                .to_literal(variables, ctx)?,
+                                .to_literal(variables, ctx)
+                                .await?,
                         ),
                     ),
                     ParameterExpressionOperator::NotEquals => (
@@ -626,7 +631,8 @@ impl StorageCondition {
                                 .ok_or_else(|| {
                                     DataError::invalid_data("right operand is required")
                                 })?
-                                .to_literal(variables, ctx)?,
+                                .to_literal(variables, ctx)
+                                .await?,
                         ),
                     ),
                     ParameterExpressionOperator::Less => (
@@ -637,7 +643,8 @@ impl StorageCondition {
                                 .ok_or_else(|| {
                                     DataError::invalid_data("right operand is required")
                                 })?
-                                .to_literal(variables, ctx)?,
+                                .to_literal(variables, ctx)
+                                .await?,
                         ),
                     ),
                     ParameterExpressionOperator::LessEquals => (
@@ -648,7 +655,8 @@ impl StorageCondition {
                                 .ok_or_else(|| {
                                     DataError::invalid_data("right operand is required")
                                 })?
-                                .to_literal(variables, ctx)?,
+                                .to_literal(variables, ctx)
+                                .await?,
                         ),
                     ),
                     ParameterExpressionOperator::More => (
@@ -659,7 +667,8 @@ impl StorageCondition {
                                 .ok_or_else(|| {
                                     DataError::invalid_data("right operand is required")
                                 })?
-                                .to_literal(variables, ctx)?,
+                                .to_literal(variables, ctx)
+                                .await?,
                         ),
                     ),
                     ParameterExpressionOperator::MoreEquals => (
@@ -670,7 +679,8 @@ impl StorageCondition {
                                 .ok_or_else(|| {
                                     DataError::invalid_data("right operand is required")
                                 })?
-                                .to_literal(variables, ctx)?,
+                                .to_literal(variables, ctx)
+                                .await?,
                         ),
                     ),
                     ParameterExpressionOperator::In => (
@@ -681,7 +691,8 @@ impl StorageCondition {
                                 .ok_or_else(|| {
                                     DataError::invalid_data("right operand is required")
                                 })?
-                                .to_literal(variables, ctx)?,
+                                .to_literal(variables, ctx)
+                                .await?,
                         ),
                     ),
                     ParameterExpressionOperator::NotIn => (
@@ -692,7 +703,8 @@ impl StorageCondition {
                                 .ok_or_else(|| {
                                     DataError::invalid_data("right operand is required")
                                 })?
-                                .to_literal(variables, ctx)?,
+                                .to_literal(variables, ctx)
+                                .await?,
                         ),
                     ),
                 };
@@ -703,7 +715,7 @@ impl StorageCondition {
 }
 
 impl StorageOperand {
-    pub fn to_literal(
+    pub async fn to_literal(
         &self,
         variables: &PipelineVariables,
         ctx: &DataContext,
@@ -711,15 +723,18 @@ impl StorageOperand {
         match self {
             StorageOperand::Column(column) => Ok(Literal::Column(column.clone())),
             StorageOperand::Memory(parameter) => {
-                let value = parameter.evaluate(variables, ctx)?;
+                let value = parameter.evaluate(variables, ctx).await?;
                 Ok(value_to_literal(value))
             }
             StorageOperand::Computed { op, args } => {
-                let args = args
-                    .iter()
-                    .map(|arg| arg.to_literal(variables, ctx))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Literal::Computed(ComputedLiteral::function(*op, args)))
+                let mut compiled_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    compiled_args.push(Box::pin(arg.to_literal(variables, ctx)).await?);
+                }
+                Ok(Literal::Computed(ComputedLiteral::function(
+                    *op,
+                    compiled_args,
+                )))
             }
             StorageOperand::CaseThen {
                 branches,
@@ -727,12 +742,14 @@ impl StorageOperand {
             } => {
                 let mut compiled_branches = Vec::with_capacity(branches.len());
                 for (condition, operand) in branches {
-                    let condition = condition.to_condition(variables, ctx)?;
-                    let operand = operand.to_literal(variables, ctx)?;
+                    let condition = Box::pin(condition.to_condition(variables, ctx)).await?;
+                    let operand = Box::pin(operand.to_literal(variables, ctx)).await?;
                     compiled_branches.push((condition, operand));
                 }
                 let otherwise = match otherwise {
-                    Some(operand) => Some(Box::new(operand.to_literal(variables, ctx)?)),
+                    Some(operand) => Some(Box::new(
+                        Box::pin(operand.to_literal(variables, ctx)).await?,
+                    )),
                     None => None,
                 };
                 Ok(Literal::Computed(ComputedLiteral::CaseThen {

@@ -316,7 +316,7 @@ impl TopicDataService {
 
     pub async fn trigger_by_insert(&self, data: &mut Row) -> Result<TopicTrigger, DataError> {
         let topic_data = self.try_to_wrap_to_topic_data(data);
-        let id = self.context.ids.next_id();
+        let id = self.context.ids.next_id().await?;
         let now = Value::DateTime(self.context.clock.now());
         let mut topic_data = topic_data;
         self.assign_fix_columns_on_create(&mut topic_data, id, now);
@@ -530,7 +530,7 @@ impl TopicDataService {
     }
 
     pub async fn insert(&self, data: &mut Row) -> Result<Row, DataError> {
-        let id = self.context.ids.next_id();
+        let id = self.context.ids.next_id().await?;
         self.assign_id_column(data, id);
         self.assign_version(data, 1);
         let now = Value::DateTime(self.context.clock.now());

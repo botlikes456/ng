@@ -40,7 +40,7 @@ pub async fn run_read_action(
             by,
             ..
         } => {
-            let criteria = by.to_criteria(exec.variables, exec.data_context)?;
+            let criteria = by.to_criteria(exec.variables, exec.data_context).await?;
             set_find_by(exec.log, &criteria);
             let service = data_service(exec, schema).await?;
             let rows = service.find(&criteria).await?;
@@ -75,7 +75,7 @@ pub async fn run_read_action(
             by,
             ..
         } => {
-            let criteria = by.to_criteria(exec.variables, exec.data_context)?;
+            let criteria = by.to_criteria(exec.variables, exec.data_context).await?;
             set_find_by(exec.log, &criteria);
             let service = data_service(exec, schema).await?;
             let mut rows = service.find(&criteria).await?;
@@ -101,7 +101,7 @@ pub async fn run_read_action(
             by,
             ..
         } => {
-            let criteria = by.to_criteria(exec.variables, exec.data_context)?;
+            let criteria = by.to_criteria(exec.variables, exec.data_context).await?;
             set_find_by(exec.log, &criteria);
             let service = data_service(exec, schema).await?;
             let aggregate = match arithmetic {
@@ -149,7 +149,7 @@ pub async fn run_read_action(
             by,
             ..
         } => {
-            let criteria = by.to_criteria(exec.variables, exec.data_context)?;
+            let criteria = by.to_criteria(exec.variables, exec.data_context).await?;
             set_find_by(exec.log, &criteria);
             let service = data_service(exec, schema).await?;
             let factor_name = factor.name.trim().to_string();
@@ -177,7 +177,7 @@ pub async fn run_read_action(
             by,
             ..
         } => {
-            let criteria = by.to_criteria(exec.variables, exec.data_context)?;
+            let criteria = by.to_criteria(exec.variables, exec.data_context).await?;
             set_find_by(exec.log, &criteria);
             let service = data_service(exec, schema).await?;
             let existing = service.exists(&criteria).await?;

@@ -90,7 +90,7 @@ pub fn compile_mapping(
 }
 
 impl CompiledMapping {
-    pub fn run(
+    pub async fn run(
         &self,
         original_data: Option<&Row>,
         variables: &PipelineVariables,
@@ -98,7 +98,7 @@ impl CompiledMapping {
     ) -> Result<Row, DataError> {
         let mut data = Row::new();
         for factor in &self.factors {
-            let value = factor.run(&mut data, original_data, variables, ctx)?;
+            let value = factor.run(&mut data, original_data, variables, ctx).await?;
             data.insert(factor.factor.name.trim().to_string(), value);
         }
         Ok(data)
@@ -161,25 +161,25 @@ impl CompiledMappingFactor {
             .unwrap_or_else(|| BigDecimal::from(0))
     }
 
-    fn evaluate_decimal(
+    async fn evaluate_decimal(
         &self,
         variables: &PipelineVariables,
         ctx: &DataContext,
     ) -> Result<BigDecimal, DataError> {
-        let value = self.source.evaluate(variables, ctx)?;
+        let value = self.source.evaluate(variables, ctx).await?;
         Ok(value.as_decimal().unwrap_or_else(|| BigDecimal::from(0)))
     }
 
-    fn evaluate_previous_decimal(
+    async fn evaluate_previous_decimal(
         &self,
         variables: &PipelineVariables,
         ctx: &DataContext,
     ) -> Result<BigDecimal, DataError> {
         let previous = variables.backward_to_previous();
-        self.evaluate_decimal(&previous, ctx)
+        self.evaluate_decimal(&previous, ctx).await
     }
 
-    fn run(
+    async fn run(
         &self,
         data: &mut Row,
         original_data: Option<&Row>,
@@ -188,7 +188,7 @@ impl CompiledMappingFactor {
     ) -> Result<Value, DataError> {
         match self.arithmetic {
             AggregateArithmetic::None => {
-                let value = self.source.evaluate(variables, ctx)?;
+                let value = self.source.evaluate(variables, ctx).await?;
                 if value.is_null() {
                     Ok(Value::Null)
                 } else {
@@ -196,7 +196,7 @@ impl CompiledMappingFactor {
                 }
             }
             AggregateArithmetic::Sum => {
-                let current = self.evaluate_decimal(variables, ctx)?;
+                let current = self.evaluate_decimal(variables, ctx).await?;
                 match original_data {
                     None => {
                         if self.accumulate_mode == AccumulateMode::Reverse {
@@ -212,10 +212,12 @@ impl CompiledMappingFactor {
                             Ok(Value::Decimal(current + original_value))
                         } else if variables.has_previous_trigger_data() {
                             if self.accumulate_mode == AccumulateMode::Reverse {
-                                let previous = self.evaluate_previous_decimal(variables, ctx)?;
+                                let previous =
+                                    self.evaluate_previous_decimal(variables, ctx).await?;
                                 Ok(Value::Decimal(original_value - previous))
                             } else {
-                                let previous = self.evaluate_previous_decimal(variables, ctx)?;
+                                let previous =
+                                    self.evaluate_previous_decimal(variables, ctx).await?;
                                 Ok(Value::Decimal(original_value - previous + current))
                             }
                         } else if self.accumulate_mode == AccumulateMode::Reverse {
@@ -229,7 +231,7 @@ impl CompiledMappingFactor {
                 }
             }
             AggregateArithmetic::Avg => {
-                let evaluated = self.source.evaluate(variables, ctx)?;
+                let evaluated = self.source.evaluate(variables, ctx).await?;
                 let current = evaluated
                     .as_decimal()
                     .unwrap_or_else(|| BigDecimal::from(0));
@@ -270,7 +272,7 @@ impl CompiledMappingFactor {
                                     Ok(Value::Decimal(BigDecimal::from(0)))
                                 } else {
                                     let previous =
-                                        self.evaluate_previous_decimal(variables, ctx)?;
+                                        self.evaluate_previous_decimal(variables, ctx).await?;
                                     let value = (original_value * BigDecimal::from(count)
                                         - previous)
                                         / BigDecimal::from(count - 1);
@@ -278,7 +280,8 @@ impl CompiledMappingFactor {
                                     Ok(Value::Decimal(value))
                                 }
                             } else {
-                                let previous = self.evaluate_previous_decimal(variables, ctx)?;
+                                let previous =
+                                    self.evaluate_previous_decimal(variables, ctx).await?;
                                 let value = (original_value * BigDecimal::from(count) + current
                                     - previous)
                                     / BigDecimal::from(count);

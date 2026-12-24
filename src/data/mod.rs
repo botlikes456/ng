@@ -8,6 +8,8 @@ pub mod key_store_service;
 pub mod metadata_schema;
 pub mod pipeline_service;
 pub mod row_utils;
+pub mod snowflake_prefetch;
+pub mod snowflake_worker;
 pub mod storage_bridge;
 pub mod storage_resolver;
 pub mod topic_data_service;
@@ -21,6 +23,8 @@ pub use context::{Clock, DataContext, FixedClock, Principal, SystemClock};
 pub use error::DataError;
 pub use internal_id::{IdGenerator, SequenceIdGenerator, SnowflakeIdGenerator};
 pub use pipeline_service::PipelineService;
+pub use snowflake_prefetch::{PrefetchIdGenerator, allocator_table_spec};
+pub use snowflake_worker::{WorkerSlotGenerator, worker_table_spec};
 pub use storage_bridge::{
     CompiledCondition, CompiledMapping, CompiledParameter, PipelineVariables,
 };

@@ -185,10 +185,13 @@ impl EngineInner {
     async fn trigger_impl(&self, request: TriggerRequest) -> Result<TriggerOutcome, KernelError> {
         let mut data_context = self.base_context.clone();
         data_context.principal.tenant_id = request.tenant_id.clone();
-        let trace_id = request
-            .trace_id
-            .clone()
-            .unwrap_or_else(|| data_context.ids.next_id().to_string());
+        let trace_id = match request.trace_id.clone() {
+            Some(trace_id) => trace_id,
+            None => match data_context.ids.next_id().await {
+                Ok(id) => id.to_string(),
+                Err(error) => return Err(error.into()),
+            },
+        };
         let schema = self.resolve_trigger_schema(&request).await?;
         let mut data = request.data;
         schema

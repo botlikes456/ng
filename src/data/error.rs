@@ -28,6 +28,8 @@ pub enum DataError {
     SchemaSync { message: String },
     #[error("id generation failed: {message}")]
     IdGeneration { message: String },
+    #[error("invalid configuration: {message}")]
+    InvalidConfig { message: String },
     #[error("encryption failed: {message}")]
     Cipher { message: String },
     #[error("metadata entity not found: {entity}")]
@@ -69,6 +71,12 @@ impl DataError {
 
     pub fn id_generation(message: impl Into<String>) -> Self {
         Self::IdGeneration {
+            message: message.into(),
+        }
+    }
+
+    pub fn invalid_config(message: impl Into<String>) -> Self {
+        Self::InvalidConfig {
             message: message.into(),
         }
     }
