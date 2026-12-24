@@ -30,7 +30,8 @@ pub async fn run_pipeline(
 ) -> Result<PipelineRunOutput, KernelError> {
     let data_context = context.data_context.clone();
     let mut variables =
-        PipelineVariables::new(context.previous_data.clone(), context.current_data.clone());
+        PipelineVariables::new(context.previous_data.clone(), context.current_data.clone())
+            .with_topic(context.trigger_topic_schema.topic().clone());
     let mut triggered = Vec::new();
     let started = Instant::now();
     let start_time = data_context.clock.now();

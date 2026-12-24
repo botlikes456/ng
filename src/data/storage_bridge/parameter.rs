@@ -132,7 +132,7 @@ fn has_variable_braces(value: &str) -> bool {
     value.contains('{') && value.contains('}')
 }
 
-fn parse_template(value: &str) -> Vec<ConstantSegment> {
+pub(crate) fn parse_template(value: &str) -> Vec<ConstantSegment> {
     let mut segments = Vec::new();
     let chars: Vec<char> = value.chars().collect();
     let mut index = 0usize;
@@ -299,12 +299,12 @@ impl CompiledParameter {
                         variables.find_from_current_data(name).cloned()
                     }
                 },
-                |_| false,
+                |names| variables.is_list(names),
             ),
             CompiledParameterKind::TopicFactor { path } => get_value_from(
                 path,
                 |name| variables.find_from_current_data(name).cloned(),
-                |_| false,
+                |names| variables.is_list_on_trigger(names),
             ),
             CompiledParameterKind::Computed {
                 compute_type,
@@ -361,9 +361,11 @@ async fn evaluate_constant_segment(
     if let Some(rest) = variable.strip_prefix("&old.") {
         let segments = split_variable_segments(rest);
         let value = match &variables.previous_data {
-            Some(previous) => {
-                get_value_from(&segments, |name| previous.get(name).cloned(), |_| false)?
-            }
+            Some(previous) => get_value_from(
+                &segments,
+                |name| previous.get(name).cloned(),
+                |names| variables.is_list_on_trigger(names),
+            )?,
             None => Value::Null,
         };
         return Ok(apply_string_prefix(prefix, value));
@@ -381,7 +383,7 @@ async fn evaluate_constant_segment(
                 variables.find_from_current_data(name).cloned()
             }
         },
-        |_| false,
+        |names| variables.is_list(names),
     )?;
     Ok(apply_string_prefix(prefix, value))
 }
@@ -394,7 +396,7 @@ fn apply_string_prefix(prefix: &str, value: Value) -> Value {
     }
 }
 
-fn function_arguments(variable: &str, function_name: &str) -> Option<Vec<String>> {
+pub(crate) fn function_arguments(variable: &str, function_name: &str) -> Option<Vec<String>> {
     let rest = variable.strip_prefix(function_name)?.trim();
     let rest = rest.strip_prefix('(')?.strip_suffix(')')?;
     Some(
@@ -425,7 +427,7 @@ fn resolve_date_argument(
                 variables.find_from_current_data(segment).cloned()
             }
         },
-        |_| false,
+        |names| variables.is_list(names),
     )?;
     Ok(parse_value_as_date_time(&value))
 }
@@ -447,7 +449,7 @@ fn resolve_time_argument(
                 variables.find_from_current_data(segment).cloned()
             }
         },
-        |_| false,
+        |names| variables.is_list(names),
     )?;
     Ok(parse_value_as_time(&value))
 }

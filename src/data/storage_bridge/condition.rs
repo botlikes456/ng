@@ -386,6 +386,7 @@ pub enum StorageConditionKind {
 #[derive(Clone, Debug)]
 pub enum StorageOperand {
     Column(ColumnRef),
+    Value(Value),
     Memory(CompiledParameter),
     Computed {
         op: ComputedOp,
@@ -460,6 +461,12 @@ fn compile_storage_operand(
     target_schema: &super::super::topic_schema::TopicSchema,
     lookup: &dyn FactorLookup,
 ) -> Result<StorageOperand, DataError> {
+    if let Parameter::Constant { value, .. } = parameter
+        && let Some(value) = value
+        && let Some(operand) = compile_storage_template(value, target_schema, lookup)?
+    {
+        return Ok(operand);
+    }
     match parameter {
         Parameter::Topic {
             topic_id,
@@ -551,6 +558,158 @@ fn compile_storage_operand(
             parameter, lookup,
         )?)),
     }
+}
+
+fn compile_storage_template(
+    value: &str,
+    target_schema: &super::super::topic_schema::TopicSchema,
+    lookup: &dyn FactorLookup,
+) -> Result<Option<StorageOperand>, DataError> {
+    if !value.contains('{') || !value.contains('}') {
+        return Ok(None);
+    }
+    let segments = super::parameter::parse_template(value);
+    if segments.iter().all(|segment| segment.variable.is_none()) {
+        return Ok(None);
+    }
+    let mut pieces: Vec<StorageOperand> = Vec::new();
+    for segment in segments {
+        if !segment.prefix.is_empty() {
+            pieces.push(StorageOperand::Value(Value::String(segment.prefix)));
+        }
+        let Some(variable) = segment.variable else {
+            continue;
+        };
+        let Some(operand) = compile_storage_variable(&variable, target_schema, lookup)? else {
+            return Ok(None);
+        };
+        pieces.push(operand);
+    }
+    if pieces.is_empty() {
+        return Ok(None);
+    }
+    if pieces.len() == 1 {
+        Ok(pieces.pop())
+    } else {
+        Ok(Some(StorageOperand::Computed {
+            op: ComputedOp::Concat,
+            args: pieces,
+        }))
+    }
+}
+
+fn compile_storage_variable(
+    variable: &str,
+    target_schema: &super::super::topic_schema::TopicSchema,
+    lookup: &dyn FactorLookup,
+) -> Result<Option<StorageOperand>, DataError> {
+    if variable == "&now" {
+        let now_parameter = Parameter::constant("{&now}");
+        return Ok(Some(StorageOperand::Memory(compile_parameter(
+            &now_parameter,
+            lookup,
+        )?)));
+    }
+    for function_name in ["&yearDiff", "&monthDiff", "&dayDiff"] {
+        if variable.starts_with(function_name) {
+            let args = super::parameter::function_arguments(variable, function_name)
+                .ok_or_else(|| DataError::invalid_data(format!("invalid {function_name} call")))?;
+            if args.len() != 2 {
+                return Err(DataError::invalid_data(format!(
+                    "{function_name} requires 2 parameters"
+                )));
+            }
+            let end = compile_storage_function_argument(&args[0], target_schema, lookup)?;
+            let start = compile_storage_function_argument(&args[1], target_schema, lookup)?;
+            let op = match function_name {
+                "&yearDiff" => ComputedOp::YearDiff,
+                "&monthDiff" => ComputedOp::MonthDiff,
+                _ => ComputedOp::DayDiff,
+            };
+            return Ok(Some(StorageOperand::Computed {
+                op,
+                args: vec![end, start],
+            }));
+        }
+    }
+    if variable.starts_with("&moveDate") {
+        let args = super::parameter::function_arguments(variable, "&moveDate")
+            .ok_or_else(|| DataError::invalid_data("invalid &moveDate call"))?;
+        if args.len() != 2 {
+            return Err(DataError::invalid_data("&moveDate requires 2 parameters"));
+        }
+        let date = compile_storage_function_argument(&args[0], target_schema, lookup)?;
+        return Ok(Some(StorageOperand::Computed {
+            op: ComputedOp::MoveDate,
+            args: vec![date, StorageOperand::Value(Value::String(args[1].clone()))],
+        }));
+    }
+    if variable.starts_with("&fmtDate") {
+        let args = super::parameter::function_arguments(variable, "&fmtDate")
+            .ok_or_else(|| DataError::invalid_data("invalid &fmtDate call"))?;
+        if args.len() != 2 {
+            return Err(DataError::invalid_data("&fmtDate requires 2 parameters"));
+        }
+        let date = compile_storage_function_argument(&args[0], target_schema, lookup)?;
+        return Ok(Some(StorageOperand::Computed {
+            op: ComputedOp::FormatDate,
+            args: vec![date, StorageOperand::Value(Value::String(args[1].clone()))],
+        }));
+    }
+    Ok(None)
+}
+
+fn compile_storage_function_argument(
+    argument: &str,
+    target_schema: &super::super::topic_schema::TopicSchema,
+    lookup: &dyn FactorLookup,
+) -> Result<StorageOperand, DataError> {
+    if argument == "&now" {
+        let now_parameter = Parameter::constant("{&now}");
+        return Ok(StorageOperand::Memory(compile_parameter(
+            &now_parameter,
+            lookup,
+        )?));
+    }
+    if let Some(name) = argument.strip_prefix('&') {
+        let factor = target_schema.factor_by_name(name).ok_or_else(|| {
+            DataError::invalid_factor(format!(
+                "factor[name={name}] not found in topic[{}]",
+                target_schema.topic().name
+            ))
+        })?;
+        if target_schema.topic().is_raw() && !factor.flatten {
+            return Err(DataError::invalid_factor(format!(
+                "factor[name={}] on raw topic[{}] is not flatten and cannot be used on storage",
+                factor.name,
+                target_schema.topic().name
+            )));
+        }
+        let column = target_schema
+            .column_for_factor(&factor.name)
+            .ok_or_else(|| {
+                DataError::invalid_factor(format!(
+                    "factor[name={}] is not a column factor on topic[{}]",
+                    factor.name,
+                    target_schema.topic().name
+                ))
+            })?;
+        return Ok(StorageOperand::Column(ColumnRef::new(column)));
+    }
+    if let Some(date_time) = super::super::date_time::parse_datetime_string(argument) {
+        return Ok(StorageOperand::Value(Value::DateTime(date_time)));
+    }
+    if let Some(date) = super::super::date_time::parse_date_string(argument) {
+        return Ok(StorageOperand::Value(Value::Date(date)));
+    }
+    if let Some(time) = super::super::date_time::parse_time_string(argument) {
+        return Ok(StorageOperand::Value(Value::Time(time)));
+    }
+    let variable_parameter = Parameter::variable(argument, None);
+    Ok(StorageOperand::Memory(compile_parameter(
+        &variable_parameter,
+        lookup,
+    )?))
 }
 
 fn map_computed_op(compute_type: ParameterComputeType) -> Result<ComputedOp, DataError> {
@@ -722,6 +881,7 @@ impl StorageOperand {
     ) -> Result<Literal, DataError> {
         match self {
             StorageOperand::Column(column) => Ok(Literal::Column(column.clone())),
+            StorageOperand::Value(value) => Ok(Literal::Value(value.clone())),
             StorageOperand::Memory(parameter) => {
                 let value = parameter.evaluate(variables, ctx).await?;
                 Ok(value_to_literal(value))

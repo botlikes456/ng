@@ -1,7 +1,9 @@
 pub mod condition;
 pub mod defined_as;
 pub mod mapping;
+mod min_max;
 pub mod parameter;
+mod string_functions;
 pub mod variables;
 
 pub use condition::{

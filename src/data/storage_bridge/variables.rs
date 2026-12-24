@@ -4,9 +4,11 @@ use bigdecimal::BigDecimal;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use indexmap::IndexMap;
 
-use crate::model::{Row, Value};
+use crate::model::{FactorType, Row, Topic, Value};
 
 use super::super::error::DataError;
+use super::min_max::{compare_comparable, max_value, min_value, to_comparable_value};
+use super::string_functions::{execute_string_operations, is_supported_segment};
 
 #[derive(Clone, Debug, Default)]
 pub struct PipelineVariables {
@@ -14,6 +16,7 @@ pub struct PipelineVariables {
     pub current_data: Option<Row>,
     pub variables: IndexMap<String, Value>,
     pub variables_from: HashMap<String, String>,
+    pub topic: Option<Topic>,
 }
 
 impl PipelineVariables {
@@ -23,7 +26,13 @@ impl PipelineVariables {
             current_data,
             variables: IndexMap::new(),
             variables_from: HashMap::new(),
+            topic: None,
         }
+    }
+
+    pub fn with_topic(mut self, topic: Topic) -> Self {
+        self.topic = Some(topic);
+        self
     }
 
     pub fn put(&mut self, name: impl Into<String>, value: Value) {
@@ -76,6 +85,7 @@ impl PipelineVariables {
             current_data: self.current_data.clone(),
             variables: self.variables.clone(),
             variables_from: self.variables_from.clone(),
+            topic: self.topic.clone(),
         }
     }
 
@@ -89,6 +99,7 @@ impl PipelineVariables {
             current_data: self.previous_data.clone(),
             variables: self.variables.clone(),
             variables_from: self.variables_from.clone(),
+            topic: self.topic.clone(),
         }
     }
 
@@ -110,18 +121,61 @@ impl PipelineVariables {
                     self.find_from_current_data(name).cloned()
                 }
             },
-            |names| self.is_list_like(names),
+            |names| self.is_list(names),
         )
     }
 
-    fn is_list_like(&self, names: &[String]) -> bool {
+    pub fn is_list_on_trigger(&self, names: &[String]) -> bool {
         if names.is_empty() {
             return false;
         }
-        if let Some(from) = self.variables_from.get(&names[0]) {
-            let _ = from;
+        let Some(topic) = &self.topic else {
+            return false;
+        };
+        let factor_name = names.join(".");
+        topic
+            .factors
+            .iter()
+            .find(|factor| factor.name.trim() == factor_name.trim())
+            .map(|factor| factor.factor_type == Some(FactorType::Array))
+            .unwrap_or(false)
+    }
+
+    pub fn is_list_on_variables(&self, names: &[String]) -> bool {
+        if names.is_empty() {
+            return false;
         }
-        false
+        let Some(topic) = &self.topic else {
+            return false;
+        };
+        let Some(from) = self.variables_from.get(&names[0]) else {
+            return false;
+        };
+        if from.trim().is_empty() {
+            return false;
+        }
+        let factor_name = if names.len() > 1 {
+            format!("{from}.{}", names[1..].join("."))
+        } else {
+            from.clone()
+        };
+        topic
+            .factors
+            .iter()
+            .find(|factor| factor.name.trim() == factor_name.trim())
+            .map(|factor| factor.factor_type == Some(FactorType::Array))
+            .unwrap_or(false)
+    }
+
+    pub fn is_list(&self, names: &[String]) -> bool {
+        if names.is_empty() {
+            return false;
+        }
+        if self.has(&names[0]) {
+            self.is_list_on_variables(names)
+        } else {
+            self.is_list_on_trigger(names)
+        }
     }
 }
 
@@ -178,9 +232,7 @@ where
                     )));
                 }
             }));
-            continue;
-        }
-        if segment == "&length" {
+        } else if segment == "&length" {
             data = Some(Value::Int(match &current {
                 Value::String(text) => text.chars().count() as i64,
                 Value::Int(_) | Value::Decimal(_) => current.to_string().chars().count() as i64,
@@ -190,9 +242,7 @@ where
                     )));
                 }
             }));
-            continue;
-        }
-        if segment == "&join" {
+        } else if segment == "&join" {
             data = Some(Value::String(match &current {
                 Value::String(text) => text.clone(),
                 Value::Array(items) => items
@@ -209,9 +259,7 @@ where
                     )));
                 }
             }));
-            continue;
-        }
-        if segment == "&distinct" {
+        } else if segment == "&distinct" {
             data = Some(match &current {
                 Value::String(text) => Value::Array(vec![Value::String(text.clone())]),
                 Value::Array(items) => {
@@ -229,9 +277,7 @@ where
                     )));
                 }
             });
-            continue;
-        }
-        if segment == "&sum" {
+        } else if segment == "&sum" {
             let Value::Array(items) = &current else {
                 return Err(DataError::invalid_data(format!(
                     "cannot retrieve &sum from [{current}]"
@@ -248,64 +294,47 @@ where
                 total += decimal;
             }
             data = Some(Value::Decimal(total));
-            continue;
-        }
-        if segment == "&min" || segment == "&max" {
-            let Value::Array(items) = &current else {
-                return Err(DataError::invalid_data(format!(
-                    "cannot retrieve {segment} from [{current}]"
-                )));
-            };
-            let mut selected: Option<Value> = None;
-            for item in items {
-                if item.is_null() {
-                    continue;
-                }
-                if let Some(current_selected) = &selected {
-                    let ordering = crate::storage::compare_values(item, current_selected)
-                        .map_err(|error| DataError::invalid_data(error.to_string()))?;
-                    let replace = if segment == "&min" {
-                        ordering == std::cmp::Ordering::Less
-                    } else {
-                        ordering == std::cmp::Ordering::Greater
-                    };
-                    if replace {
-                        selected = Some(item.clone());
-                    }
-                } else {
-                    selected = Some(item.clone());
-                }
-            }
-            data = Some(selected.unwrap_or(Value::Null));
-            continue;
-        }
-        if segment.starts_with("&firstRow(") {
+        } else if segment == "&min" || segment == "&max" {
+            let name = segments.join(".");
+            data = Some(if segment == "&min" {
+                min_value(&name, segment, &current)?
+            } else {
+                max_value(&name, segment, &current)?
+            });
+        } else if segment == "&firstRow" || segment.starts_with("&firstRow(") {
             data = Some(first_row_value(segment, &current)?);
-            continue;
-        }
-        data = match &current {
-            Value::Object(map) => map.get(segment).cloned(),
-            Value::Array(items) => {
-                let mut flattened = Vec::new();
-                for item in items {
-                    if let Value::Object(map) = item
-                        && let Some(value) = map.get(segment)
-                    {
-                        match value {
-                            Value::Array(inner) => flattened.extend(inner.clone()),
-                            other => flattened.push(other.clone()),
+        } else if is_supported_segment(segment) {
+            return match &current {
+                Value::String(text) => execute_string_operations(text, segment),
+                other => Err(DataError::invalid_data(format!(
+                    "cannot execute string functions on [{other}]"
+                ))),
+            };
+        } else {
+            data = match &current {
+                Value::Object(map) => map.get(segment).cloned(),
+                Value::Array(items) => {
+                    let mut flattened = Vec::new();
+                    for item in items {
+                        if let Value::Object(map) = item
+                            && let Some(value) = map.get(segment)
+                        {
+                            match value {
+                                Value::Array(inner) => flattened.extend(inner.clone()),
+                                other => flattened.push(other.clone()),
+                            }
                         }
                     }
+                    Some(Value::Array(flattened))
                 }
-                Some(Value::Array(flattened))
-            }
-            _ => {
-                return Err(DataError::invalid_data(format!(
-                    "cannot retrieve [{segment}] from [{current}]"
-                )));
-            }
-        };
-        if data.as_ref().is_some_and(Value::is_null) {
+                _ => {
+                    return Err(DataError::invalid_data(format!(
+                        "cannot retrieve [{segment}] from [{current}]"
+                    )));
+                }
+            };
+        }
+        if data.as_ref().is_none_or(Value::is_null) {
             if is_list(&segments[..=index]) {
                 return Ok(Value::Array(Vec::new()));
             }
@@ -330,24 +359,6 @@ fn extract_nested<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
         }
     }
     Some(current)
-}
-
-fn comparable_value(value: &Value) -> Option<Value> {
-    match value {
-        Value::Null => None,
-        Value::String(text) if text.trim().is_empty() => None,
-        Value::String(text) => {
-            if let Ok(decimal) = text.trim().parse::<BigDecimal>() {
-                Some(Value::Decimal(decimal))
-            } else if let Some(date_time) = super::super::date_time::parse_datetime_string(text) {
-                Some(Value::DateTime(date_time))
-            } else {
-                Some(Value::String(text.clone()))
-            }
-        }
-        Value::Date(date) => date.and_hms_opt(0, 0, 0).map(Value::DateTime),
-        other => Some(other.clone()),
-    }
 }
 
 fn parse_first_row_keys(segment: &str) -> Result<Vec<(String, bool)>, DataError> {
@@ -405,15 +416,23 @@ fn first_row_value(segment: &str, value: &Value) -> Result<Value, DataError> {
         let mut with_value: Vec<(Value, Value)> = Vec::new();
         let mut without_value: Vec<Value> = Vec::new();
         for row in rows {
-            let value = extract_nested(&row, &path).and_then(comparable_value);
+            let value = match extract_nested(&row, &path) {
+                Some(value) => to_comparable_value(value, "&firstRow", segment)?,
+                None => None,
+            };
             match value {
                 Some(value) => with_value.push((value, row)),
                 None => without_value.push(row),
             }
         }
+        if let Some((first, _)) = with_value.first() {
+            for (other, _) in &with_value[1..] {
+                compare_comparable(first, other, "&firstRow", segment)?;
+            }
+        }
         with_value.sort_by(|(left, _), (right, _)| {
-            let ordering =
-                crate::storage::compare_values(left, right).unwrap_or(std::cmp::Ordering::Equal);
+            let ordering = compare_comparable(left, right, "&firstRow", segment)
+                .unwrap_or(std::cmp::Ordering::Equal);
             if desc { ordering.reverse() } else { ordering }
         });
         let mut sorted = with_value
