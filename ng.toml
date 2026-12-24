@@ -1,0 +1,94 @@
+# ng application configuration.
+#
+# This is the single application configuration file for runtime and tests.
+# Every uncommented key below has the built-in default value shown. A deployment
+# may omit any key and receive that default; setting the key overrides it.
+#
+# Keys that have no safe default are shown commented out with an explanation.
+# Future feature configs must live in their own table (for example
+# [snowflake_id], [http], ...) so key names never collide.
+
+[snowflake_id]
+
+# ID layout is fixed and not configurable:
+#   41 timestamp bits | 12 worker_id bits (0..4095) | 10 sequence bits
+# Worker rows 0..4095 and allocator row 1 must be pre-seeded by deployment
+# migration scripts; runtime does not create or validate seed rows.
+
+# Snowflake generation mode: "worker_slot" or "prefetch".
+# Modes are mutually exclusive and cannot run concurrently in one ID space.
+# Switching modes requires restarting all instances.
+generation_mode = "worker_slot"
+
+# Optional switch protection.
+# Enable only for deployments that switch between modes across full restarts.
+# When enabled, startup reads snowflake_id_allocator.last_allocated_id as the
+# watermark and fails immediately (blocks startup, no wait) if:
+#   now_ms <= watermark_timestamp_ms
+switch_watermark_enabled = false
+
+[snowflake_id.worker_slot]
+
+# Logical worker table name. Schema/namespace is resolved by the host storage
+# layer; see worker_table_schema below for deployments that need it.
+worker_table = "snowflake_workers"
+
+# Run a background heartbeat renewal task.
+# Set to false for serverless/Lambda environments where background tasks freeze
+# between invocations; the local lease check before next_id still protects the
+# slot in both modes.
+background_heartbeat_enabled = true
+
+# Heartbeat period in milliseconds.
+heartbeat_interval_ms = 60000
+
+# Extra grace added to the stale threshold:
+# stale threshold = heartbeat_interval_ms + heartbeat_tolerance_ms.
+# Keep this larger than expected clock skew plus scheduling jitter.
+heartbeat_tolerance_ms = 30000
+
+# Local elapsed time before next_id attempts a conditional renewal.
+# Must be strictly less than heartbeat_interval_ms + heartbeat_tolerance_ms.
+renew_threshold_ms = 60000
+
+# Bounded retry when no slot is free or a transient storage error occurs.
+claim_retry_limit = 3
+claim_retry_base_backoff_ms = 100
+claim_retry_max_backoff_ms = 5000
+claim_retry_jitter_ratio = 0.3
+
+# No safe default: table schema/namespace must match the deployment's storage
+# configuration. The host storage resolver may supply it instead of this file.
+# worker_table_schema = ""
+
+# No safe default: path for an external Lambda shutdown extension to read the
+# acquired worker_id and owner_token. Only needed when release is performed by
+# a process other than the generator itself.
+# shutdown_release_file = "/tmp/snowflake_worker.txt"
+
+[snowflake_id.prefetch]
+
+# Logical allocator table name. Schema/namespace is resolved by the host storage
+# layer; see allocator_table_schema below for deployments that need it.
+allocator_table = "snowflake_id_allocator"
+
+# The single allocator row primary key.
+allocator_id = 1
+
+# Number of consecutive IDs claimed per database transaction.
+# Multiples of 1024 are recommended; larger blocks reduce lock frequency while
+# smaller blocks reduce wasted IDs on termination.
+block_size = 1024
+
+# Lock timeout for the blocking FOR UPDATE on the allocator row.
+lock_timeout_ms = 5000
+
+# Bounded retry on lock timeout or transient storage error.
+claim_retry_limit = 3
+claim_retry_base_backoff_ms = 100
+claim_retry_max_backoff_ms = 5000
+claim_retry_jitter_ratio = 0.3
+
+# No safe default: table schema/namespace must match the deployment's storage
+# configuration. The host storage resolver may supply it instead of this file.
+# allocator_table_schema = ""

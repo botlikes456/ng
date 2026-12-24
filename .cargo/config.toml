@@ -1,0 +1,4 @@
+[env]
+NG_TEST_POSTGRES_URL = "postgres://ng_test:ng_test@127.0.0.1:5432/ng_test"
+NG_TEST_MYSQL_URL = "mysql://ng_test:ng_test@localhost:3306/ng_test"
+NG_TEST_KEEP_DATA = "1"
