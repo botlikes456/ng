@@ -17,3 +17,6 @@ Each document records:
 - [Application Configuration](../ng.toml) — single application configuration shared by
   runtime and tests; `[snowflake_id]` holds Snowflake settings with built-in defaults and
   commented keys for values that have no safe default.
+- [Pipeline Feature Parity Checklist](./pipeline-parity-checklist.md) — 371-checkpoint
+  Python watchmen vs Rust `ng` audit in checkbox-list form with per-feature test proof,
+  Dask equivalence explanation, and functional/code coverage. No `[ ]` gaps remain.

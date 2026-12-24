@@ -1,3 +1,5 @@
+mod service;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -7,6 +9,8 @@ use crate::kernel::config::KernelConfig;
 use crate::kernel::error::KernelError;
 use crate::kernel::trigger::{TopicSelector, TriggerPort, TriggerPortSlot, TriggerRequest};
 use crate::model::{MonitorLogStatus, PipelineMonitorLog, TenantId, TopicKind, row_from_json};
+
+pub use service::PipelineMonitorLogDataService;
 
 #[async_trait]
 pub trait MonitorLogSink: Send + Sync {

@@ -74,6 +74,62 @@ impl Engine {
         self.inner.trigger_impl(request).await
     }
 
+    /// Persist the trigger data synchronously, then dispatch pipelines on a background task.
+    pub async fn trigger_async(
+        &self,
+        request: TriggerRequest,
+    ) -> Result<TriggerOutcome, KernelError> {
+        let mut data_context = self.inner.base_context.clone();
+        data_context.principal.tenant_id = request.tenant_id.clone();
+        let trace_id = match request.trace_id.clone() {
+            Some(trace_id) => trace_id,
+            None => data_context.ids.next_id().await?.to_string(),
+        };
+        let schema = self.inner.resolve_trigger_schema(&request).await?;
+        let mut data = request.data;
+        schema
+            .prepare_trigger_data(&mut data, &data_context)
+            .await?;
+        let mut trigger = self
+            .inner
+            .save_trigger(&schema, request.trigger_type, &mut data, &data_context)
+            .await?;
+        let internal_data_id = trigger.internal_data_id;
+        let trace = trace_id.clone();
+        if trigger.current.is_none() && trigger.previous.is_none() {
+            trigger.current = Some(data);
+        }
+        let inner = self.inner.clone();
+        let tenant_id = request.tenant_id.clone();
+        let target_pipeline_id = request.target_pipeline_id.clone();
+        tokio::spawn(async move {
+            if let Err(error) = inner
+                .dispatch_prepared(schema, trigger, tenant_id, Some(trace), target_pipeline_id)
+                .await
+            {
+                tracing::error!(%error, "failed to dispatch asynchronously triggered pipelines");
+            }
+        });
+        Ok(TriggerOutcome {
+            internal_data_id,
+            trace_id,
+        })
+    }
+
+    /// Dispatch an already-loaded topic trigger without persisting trigger data again.
+    pub async fn trigger_prepared(
+        &self,
+        schema: Arc<crate::data::TopicSchema>,
+        trigger: TopicTrigger,
+        tenant_id: TenantId,
+        trace_id: Option<String>,
+        target_pipeline_id: Option<crate::model::PipelineId>,
+    ) -> Result<TriggerOutcome, KernelError> {
+        self.inner
+            .dispatch_prepared(schema, trigger, tenant_id, trace_id, target_pipeline_id)
+            .await
+    }
+
     pub fn spawn_trigger(
         &self,
         request: TriggerRequest,
@@ -185,13 +241,6 @@ impl EngineInner {
     async fn trigger_impl(&self, request: TriggerRequest) -> Result<TriggerOutcome, KernelError> {
         let mut data_context = self.base_context.clone();
         data_context.principal.tenant_id = request.tenant_id.clone();
-        let trace_id = match request.trace_id.clone() {
-            Some(trace_id) => trace_id,
-            None => match data_context.ids.next_id().await {
-                Ok(id) => id.to_string(),
-                Err(error) => return Err(error.into()),
-            },
-        };
         let schema = self.resolve_trigger_schema(&request).await?;
         let mut data = request.data;
         schema
@@ -200,8 +249,35 @@ impl EngineInner {
         let trigger = self
             .save_trigger(&schema, request.trigger_type, &mut data, &data_context)
             .await?;
+        self.dispatch_prepared(
+            schema,
+            trigger,
+            request.tenant_id,
+            request.trace_id,
+            request.target_pipeline_id,
+        )
+        .await
+    }
+
+    async fn dispatch_prepared(
+        &self,
+        schema: Arc<crate::data::TopicSchema>,
+        trigger: TopicTrigger,
+        tenant_id: TenantId,
+        trace_id: Option<String>,
+        target_pipeline_id: Option<crate::model::PipelineId>,
+    ) -> Result<TriggerOutcome, KernelError> {
+        let mut data_context = self.base_context.clone();
+        data_context.principal.tenant_id = tenant_id.clone();
+        let trace_id = match trace_id {
+            Some(trace_id) => trace_id,
+            None => match data_context.ids.next_id().await {
+                Ok(id) => id.to_string(),
+                Err(error) => return Err(error.into()),
+            },
+        };
         let topic = schema.topic();
-        let pipelines = if let Some(pipeline_id) = &request.target_pipeline_id {
+        let pipelines = if let Some(pipeline_id) = &target_pipeline_id {
             let pipeline = self
                 .runtime
                 .pipelines
@@ -214,7 +290,7 @@ impl EngineInner {
         } else {
             self.runtime
                 .pipelines
-                .find_by_topic_id(&topic.topic_id, &request.tenant_id)
+                .find_by_topic_id(&topic.topic_id, &tenant_id)
                 .await?
         };
         let matching = pipelines
@@ -222,7 +298,7 @@ impl EngineInner {
             .filter(|pipeline: &Pipeline| pipeline.should_run(trigger.trigger_type))
             .collect::<Vec<_>>();
         if matching.is_empty() {
-            if let Some(pipeline_id) = &request.target_pipeline_id {
+            if let Some(pipeline_id) = &target_pipeline_id {
                 return Err(KernelError::runtime(format!(
                     "Given pipeline[id={pipeline_id}] does not match trigger type[{:?}]",
                     trigger.trigger_type

@@ -446,8 +446,22 @@ pub fn compare_values(left: &Value, right: &Value) -> Result<Ordering, StorageEr
         Value::Decimal(value) => Some(value.clone()),
         _ => None,
     };
-    if let (Some(left_decimal), Some(right_decimal)) = (left_decimal, right_decimal) {
+    if let (Some(left_decimal), Some(right_decimal)) = (&left_decimal, &right_decimal) {
+        return Ok(left_decimal.cmp(right_decimal));
+    }
+    // Mirror database implicit coercion when one side is a numeric column and the
+    // other side is a constant parameter evaluated as a string.
+    if let Some(left_decimal) = &left_decimal
+        && let Value::String(text) = right
+        && let Ok(right_decimal) = BigDecimal::from_str(text.trim())
+    {
         return Ok(left_decimal.cmp(&right_decimal));
+    }
+    if let Some(right_decimal) = &right_decimal
+        && let Value::String(text) = left
+        && let Ok(left_decimal) = BigDecimal::from_str(text.trim())
+    {
+        return Ok(left_decimal.cmp(right_decimal));
     }
     match (left, right) {
         (Value::Null, Value::Null) => Ok(Ordering::Equal),

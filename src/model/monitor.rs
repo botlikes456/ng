@@ -2,7 +2,9 @@ use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use super::ids::{PipelineActionId, PipelineId, PipelineStageId, PipelineUnitId, TopicId};
+use super::ids::{
+    PipelineActionId, PipelineId, PipelineStageId, PipelineUnitId, TenantId, TopicId,
+};
 use super::pipeline::ActionType;
 use super::value::Row;
 
@@ -161,4 +163,88 @@ pub struct PipelineMonitorLog {
     pub prerequisite: Option<bool>,
     #[serde(default)]
     pub prerequisite_defined_as: Option<JsonValue>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineMonitorLogCriteria {
+    #[serde(default)]
+    pub topic_id: Option<TopicId>,
+    #[serde(default)]
+    pub pipeline_id: Option<PipelineId>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub status: Option<MonitorLogStatus>,
+    #[serde(default)]
+    pub trace_id: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<TenantId>,
+    #[serde(default = "default_page_number")]
+    pub page_number: u64,
+    #[serde(default = "default_page_size")]
+    pub page_size: u64,
+}
+
+fn default_page_number() -> u64 {
+    1
+}
+
+fn default_page_size() -> u64 {
+    10
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorLogStatsCriteria {
+    #[serde(default)]
+    pub topic_id: Option<TopicId>,
+    #[serde(default)]
+    pub pipeline_id: Option<PipelineId>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<TenantId>,
+    #[serde(default)]
+    pub sample_size: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorLogInsightCriteria {
+    #[serde(default)]
+    pub topic_id: Option<TopicId>,
+    #[serde(default)]
+    pub pipeline_id: Option<PipelineId>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<TenantId>,
+    #[serde(default)]
+    pub sample_size: Option<u32>,
+    #[serde(default)]
+    pub slow_count: Option<u32>,
+}
+
+impl PipelineMonitorLogCriteria {
+    pub fn pageable(&self) -> crate::storage::Pageable {
+        crate::storage::Pageable::new(
+            if self.page_number == 0 {
+                1
+            } else {
+                self.page_number
+            },
+            if self.page_size == 0 {
+                10
+            } else {
+                self.page_size
+            },
+        )
+    }
 }

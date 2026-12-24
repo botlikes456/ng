@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use chrono::NaiveDateTime;
+
 use crate::model::{
     Pipeline, PipelineId, PipelineStage, PipelineTriggerType, PipelineUnit, Row, TenantId, TopicId,
     Value,
@@ -10,11 +12,13 @@ use crate::storage::{
 
 use super::context::DataContext;
 use super::error::DataError;
+use super::pipeline_cache::PipelineCache;
 use super::row_utils::{get_bool, get_i64, get_json, get_naive_datetime, get_string};
 
 pub struct PipelineService {
     storage: Arc<dyn Storage>,
     table: TableRef,
+    cache: PipelineCache,
 }
 
 impl PipelineService {
@@ -22,11 +26,16 @@ impl PipelineService {
         Self {
             storage,
             table: TableRef::new("pipelines"),
+            cache: PipelineCache::new(),
         }
     }
 
     pub fn storage(&self) -> &Arc<dyn Storage> {
         &self.storage
+    }
+
+    pub fn cache(&self) -> &PipelineCache {
+        &self.cache
     }
 
     async fn assign_ids(
@@ -80,6 +89,7 @@ impl PipelineService {
         pipeline.last_modified_by = ctx.principal.actor_id();
         let row = serialize_pipeline(pipeline)?;
         self.storage.insert(&self.table, &row).await?;
+        self.cache.put(pipeline.clone());
         Ok(pipeline.clone())
     }
 
@@ -148,6 +158,10 @@ impl PipelineService {
                 found: updated as usize,
             });
         }
+        if existing.topic_id != pipeline.topic_id {
+            self.cache.by_topic().remove(&existing.topic_id);
+        }
+        self.cache.put(pipeline.clone());
         Ok(pipeline.clone())
     }
 
@@ -177,6 +191,7 @@ impl PipelineService {
         if deleted == 0 {
             return Ok(None);
         }
+        self.cache.remove(pipeline_id);
         Ok(Some(existing))
     }
 
@@ -184,12 +199,19 @@ impl PipelineService {
         &self,
         pipeline_id: &PipelineId,
     ) -> Result<Option<Pipeline>, DataError> {
+        if let Some(found) = self.cache.get(pipeline_id) {
+            return Ok(Some(found));
+        }
         let request =
             FindRequest::new(self.table.clone()).criteria(Criteria::single(Condition::Expr(
                 Expr::column_equals("pipeline_id", Value::String(pipeline_id.to_string())),
             )));
         let row = self.storage.find_one(&request).await?;
-        row.map(|row| deserialize_pipeline(&row)).transpose()
+        let pipeline = row.map(|row| deserialize_pipeline(&row)).transpose()?;
+        if let Some(pipeline) = &pipeline {
+            self.cache.put(pipeline.clone());
+        }
+        Ok(pipeline)
     }
 
     pub async fn find_by_topic_id(
@@ -197,6 +219,13 @@ impl PipelineService {
         topic_id: &TopicId,
         tenant_id: &TenantId,
     ) -> Result<Vec<Pipeline>, DataError> {
+        if let Some(cached) = self.cache.by_topic().get(topic_id)
+            && cached
+                .iter()
+                .all(|pipeline| pipeline.tenant_id == *tenant_id)
+        {
+            return Ok(cached);
+        }
         let request = FindRequest::new(self.table.clone()).criteria(Criteria::new(vec![
             Condition::Expr(Expr::column_equals(
                 "topic_id",
@@ -208,7 +237,183 @@ impl PipelineService {
             )),
         ]));
         let rows = self.storage.find(&request).await?;
+        let pipelines = rows
+            .iter()
+            .map(deserialize_pipeline)
+            .collect::<Result<Vec<_>, _>>()?;
+        if pipelines.is_empty() {
+            self.cache.by_topic().declare_no_pipelines(topic_id);
+        } else {
+            self.cache
+                .by_topic()
+                .put(topic_id.clone(), pipelines.clone());
+        }
+        Ok(pipelines)
+    }
+
+    pub async fn find_pipelines_by_topic_id(
+        &self,
+        topic_id: &TopicId,
+    ) -> Result<Vec<Pipeline>, DataError> {
+        let request =
+            FindRequest::new(self.table.clone()).criteria(Criteria::single(Condition::Expr(
+                Expr::column_equals("topic_id", Value::String(topic_id.to_string())),
+            )));
+        let rows = self.storage.find(&request).await?;
         rows.iter().map(deserialize_pipeline).collect()
+    }
+
+    pub async fn find_modified_after(
+        &self,
+        last_modified_at: NaiveDateTime,
+        tenant_id: Option<&TenantId>,
+    ) -> Result<Vec<Pipeline>, DataError> {
+        let mut criteria = Criteria::single(Condition::Expr(Expr {
+            left: crate::storage::Literal::column("last_modified_at"),
+            op: crate::storage::CriteriaOp::Ge,
+            right: Some(crate::storage::Literal::Value(Value::DateTime(
+                last_modified_at,
+            ))),
+        }));
+        if let Some(tenant_id) = tenant_id {
+            criteria.push(Condition::Expr(Expr::column_equals(
+                "tenant_id",
+                Value::String(tenant_id.to_string()),
+            )));
+        }
+        let request = FindRequest::new(self.table.clone()).criteria(criteria);
+        let rows = self.storage.find(&request).await?;
+        rows.iter().map(deserialize_pipeline).collect()
+    }
+
+    pub async fn update_name(
+        &self,
+        pipeline_id: &PipelineId,
+        name: &str,
+        ctx: &DataContext,
+    ) -> Result<Pipeline, DataError> {
+        let existing = self
+            .find_by_id(pipeline_id)
+            .await?
+            .ok_or_else(|| DataError::NotFound {
+                entity: format!("pipeline[{pipeline_id}]"),
+            })?;
+        if existing.tenant_id != *ctx.tenant_id() {
+            return Err(DataError::invalid_data(format!(
+                "pipeline[{pipeline_id}] does not belong to tenant[{}]",
+                ctx.tenant_id()
+            )));
+        }
+        let mut values = Row::new();
+        values.insert("name".to_string(), Value::String(name.to_string()));
+        values.insert(
+            "last_modified_at".to_string(),
+            Value::DateTime(ctx.clock.now()),
+        );
+        values.insert(
+            "last_modified_by".to_string(),
+            ctx.principal
+                .actor_id()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+        let criteria = Criteria::new(vec![
+            Condition::Expr(Expr::column_equals(
+                "pipeline_id",
+                Value::String(pipeline_id.to_string()),
+            )),
+            Condition::Expr(Expr::column_equals(
+                "tenant_id",
+                Value::String(existing.tenant_id.to_string()),
+            )),
+        ]);
+        let updated = self
+            .storage
+            .update(&UpdateRequest::new(self.table.clone(), criteria, values))
+            .await?;
+        if updated == 0 {
+            return Err(DataError::NotFound {
+                entity: format!("pipeline[{pipeline_id}]"),
+            });
+        }
+        if updated > 1 {
+            return Err(DataError::TooManyEntities {
+                entity: format!("pipeline[{pipeline_id}]"),
+                found: updated as usize,
+            });
+        }
+        self.cache.remove(pipeline_id);
+        self.cache.by_topic().remove(&existing.topic_id);
+        self.find_by_id(pipeline_id)
+            .await?
+            .ok_or_else(|| DataError::NotFound {
+                entity: format!("pipeline[{pipeline_id}]"),
+            })
+    }
+
+    pub async fn update_enablement(
+        &self,
+        pipeline_id: &PipelineId,
+        enabled: bool,
+        ctx: &DataContext,
+    ) -> Result<Pipeline, DataError> {
+        let existing = self
+            .find_by_id(pipeline_id)
+            .await?
+            .ok_or_else(|| DataError::NotFound {
+                entity: format!("pipeline[{pipeline_id}]"),
+            })?;
+        if existing.tenant_id != *ctx.tenant_id() {
+            return Err(DataError::invalid_data(format!(
+                "pipeline[{pipeline_id}] does not belong to tenant[{}]",
+                ctx.tenant_id()
+            )));
+        }
+        let mut values = Row::new();
+        values.insert("enabled".to_string(), Value::Bool(enabled));
+        values.insert(
+            "last_modified_at".to_string(),
+            Value::DateTime(ctx.clock.now()),
+        );
+        values.insert(
+            "last_modified_by".to_string(),
+            ctx.principal
+                .actor_id()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+        let criteria = Criteria::new(vec![
+            Condition::Expr(Expr::column_equals(
+                "pipeline_id",
+                Value::String(pipeline_id.to_string()),
+            )),
+            Condition::Expr(Expr::column_equals(
+                "tenant_id",
+                Value::String(existing.tenant_id.to_string()),
+            )),
+        ]);
+        let updated = self
+            .storage
+            .update(&UpdateRequest::new(self.table.clone(), criteria, values))
+            .await?;
+        if updated == 0 {
+            return Err(DataError::NotFound {
+                entity: format!("pipeline[{pipeline_id}]"),
+            });
+        }
+        if updated > 1 {
+            return Err(DataError::TooManyEntities {
+                entity: format!("pipeline[{pipeline_id}]"),
+                found: updated as usize,
+            });
+        }
+        self.cache.remove(pipeline_id);
+        self.cache.by_topic().remove(&existing.topic_id);
+        self.find_by_id(pipeline_id)
+            .await?
+            .ok_or_else(|| DataError::NotFound {
+                entity: format!("pipeline[{pipeline_id}]"),
+            })
     }
 
     pub async fn find_by_name(

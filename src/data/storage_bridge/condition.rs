@@ -517,7 +517,8 @@ fn compile_storage_operand(
                 let mut branches = Vec::new();
                 let mut otherwise: Option<Box<StorageOperand>> = None;
                 for route in parameters {
-                    let operand = compile_storage_operand(route, target_schema, lookup)?;
+                    let operand_route = parameter_without_condition(route);
+                    let operand = compile_storage_operand(&operand_route, target_schema, lookup)?;
                     if route.conditional() {
                         if let Some(joint) = route.on() {
                             let condition = compile_storage_joint(joint, target_schema, lookup)?;
@@ -656,6 +657,19 @@ fn compile_storage_variable(
             args: vec![date, StorageOperand::Value(Value::String(args[1].clone()))],
         }));
     }
+    if let Some(prefix) = variable.strip_suffix("&length") {
+        let prefix = prefix.trim().trim_end_matches('.').trim();
+        if prefix.is_empty() {
+            return Err(DataError::invalid_data(
+                "&length requires a variable or factor operand",
+            ));
+        }
+        let operand = compile_storage_function_argument(prefix, target_schema, lookup)?;
+        return Ok(Some(StorageOperand::Computed {
+            op: ComputedOp::CharLength,
+            args: vec![operand],
+        }));
+    }
     Ok(None)
 }
 
@@ -710,6 +724,46 @@ fn compile_storage_function_argument(
         &variable_parameter,
         lookup,
     )?))
+}
+
+fn parameter_without_condition(parameter: &Parameter) -> Parameter {
+    match parameter {
+        Parameter::Topic {
+            topic_id,
+            factor_id,
+            ..
+        } => Parameter::Topic {
+            conditional: false,
+            on: None,
+            topic_id: topic_id.clone(),
+            factor_id: factor_id.clone(),
+        },
+        Parameter::Constant { value, .. } => Parameter::Constant {
+            conditional: false,
+            on: None,
+            value: value.clone(),
+        },
+        Parameter::Computed {
+            compute_type,
+            parameters,
+            ..
+        } => Parameter::Computed {
+            conditional: false,
+            on: None,
+            compute_type: *compute_type,
+            parameters: parameters.iter().map(parameter_without_condition).collect(),
+        },
+        Parameter::Variable {
+            variable_name,
+            factor_name,
+            ..
+        } => Parameter::Variable {
+            conditional: false,
+            on: None,
+            variable_name: variable_name.clone(),
+            factor_name: factor_name.clone(),
+        },
+    }
 }
 
 fn map_computed_op(compute_type: ParameterComputeType) -> Result<ComputedOp, DataError> {

@@ -1,0 +1,222 @@
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
+use serde::{Deserialize, Serialize};
+
+use super::service::TopicSnapshotSchedulerService;
+use crate::kernel::error::KernelError;
+use crate::model::{
+    TopicSnapshotFrequency, TopicSnapshotScheduler, TopicSnapshotSchedulerCriteria,
+    TopicSnapshotSchedulerId,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotJob {
+    pub scheduler_id: TopicSnapshotSchedulerId,
+    pub version: i64,
+    pub frequency: TopicSnapshotFrequency,
+    pub hour: Option<i64>,
+    pub minute: Option<i64>,
+    pub weekday: Option<String>,
+    pub day: Option<String>,
+}
+
+impl SnapshotJob {
+    pub fn process_date_for(&self, now: NaiveDateTime) -> NaiveDate {
+        previous_process_date(now.date(), self.frequency)
+    }
+}
+
+pub fn previous_process_date(today: NaiveDate, frequency: TopicSnapshotFrequency) -> NaiveDate {
+    match frequency {
+        TopicSnapshotFrequency::Daily => today - chrono::Duration::days(1),
+        TopicSnapshotFrequency::Weekly => {
+            let weekday = today.iso_weekday_number();
+            today - chrono::Duration::days((weekday % 7 + 7) as i64)
+        }
+        TopicSnapshotFrequency::Monthly => {
+            let (year, month) = if today.month() == 1 {
+                (today.year() - 1, 12)
+            } else {
+                (today.year(), today.month() - 1)
+            };
+            NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today)
+        }
+    }
+}
+
+trait IsoWeekdayNumber {
+    fn iso_weekday_number(&self) -> u32;
+}
+
+impl IsoWeekdayNumber for NaiveDate {
+    fn iso_weekday_number(&self) -> u32 {
+        self.weekday().number_from_monday()
+    }
+}
+
+pub fn create_job(scheduler: &TopicSnapshotScheduler) -> Result<Option<SnapshotJob>, KernelError> {
+    if scheduler.scheduler_id.is_blank() {
+        return Err(KernelError::runtime("scheduler id is required"));
+    }
+    if scheduler.topic_id.is_blank() {
+        return Ok(None);
+    }
+    Ok(Some(SnapshotJob {
+        scheduler_id: scheduler.scheduler_id.clone(),
+        version: scheduler.version,
+        frequency: scheduler.frequency,
+        hour: scheduler.hour,
+        minute: scheduler.minute,
+        weekday: scheduler.weekday.clone(),
+        day: scheduler.day.clone(),
+    }))
+}
+
+#[derive(Default)]
+pub struct TopicSnapshotJobs {
+    jobs: RwLock<HashMap<TopicSnapshotSchedulerId, SnapshotJob>>,
+}
+
+impl TopicSnapshotJobs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn put_job(&self, job: SnapshotJob) {
+        self.jobs
+            .write()
+            .expect("snapshot jobs lock poisoned")
+            .insert(job.scheduler_id.clone(), job);
+    }
+
+    pub fn get_job(&self, scheduler_id: &TopicSnapshotSchedulerId) -> Option<SnapshotJob> {
+        self.jobs
+            .read()
+            .expect("snapshot jobs lock poisoned")
+            .get(scheduler_id)
+            .cloned()
+    }
+
+    pub fn remove_job(&self, scheduler_id: &TopicSnapshotSchedulerId) -> Option<SnapshotJob> {
+        self.jobs
+            .write()
+            .expect("snapshot jobs lock poisoned")
+            .remove(scheduler_id)
+    }
+
+    pub fn clear_jobs(&self) {
+        self.jobs
+            .write()
+            .expect("snapshot jobs lock poisoned")
+            .clear();
+    }
+
+    pub fn should_put_job(&self, scheduler_id: &TopicSnapshotSchedulerId, version: i64) -> bool {
+        match self.get_job(scheduler_id) {
+            None => true,
+            Some(existing) => existing.version < version,
+        }
+    }
+
+    pub fn remove_jobs_but(&self, scheduler_ids: &[TopicSnapshotSchedulerId]) {
+        let mut jobs = self.jobs.write().expect("snapshot jobs lock poisoned");
+        jobs.retain(|id, _| scheduler_ids.contains(id));
+    }
+
+    pub fn all(&self) -> Vec<SnapshotJob> {
+        self.jobs
+            .read()
+            .expect("snapshot jobs lock poisoned")
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+pub struct TopicSnapshotSchedulerRuntime {
+    jobs: Arc<TopicSnapshotJobs>,
+    service: Arc<TopicSnapshotSchedulerService>,
+}
+
+impl TopicSnapshotSchedulerRuntime {
+    pub fn new(service: Arc<TopicSnapshotSchedulerService>, jobs: Arc<TopicSnapshotJobs>) -> Self {
+        Self { jobs, service }
+    }
+
+    pub fn jobs(&self) -> &Arc<TopicSnapshotJobs> {
+        &self.jobs
+    }
+
+    pub async fn scan(&self) -> Result<Vec<SnapshotJob>, KernelError> {
+        let schedulers = self.service.find_all_enabled().await?;
+        let active_ids = schedulers
+            .iter()
+            .map(|scheduler| scheduler.scheduler_id.clone())
+            .collect::<Vec<_>>();
+        self.jobs.remove_jobs_but(&active_ids);
+        let mut registered = Vec::new();
+        for scheduler in schedulers {
+            if !self
+                .jobs
+                .should_put_job(&scheduler.scheduler_id, scheduler.version)
+            {
+                continue;
+            }
+            if let Some(job) = create_job(&scheduler)? {
+                self.jobs.put_job(job.clone());
+                registered.push(job);
+            }
+        }
+        Ok(registered)
+    }
+
+    pub fn spawn_interval(self: Arc<Self>, interval: Duration) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            loop {
+                ticker.tick().await;
+                if let Err(error) = self.scan().await {
+                    tracing::error!(%error, "failed to scan topic snapshot schedulers");
+                }
+            }
+        })
+    }
+
+    pub async fn register_scheduler(
+        &self,
+        scheduler: &TopicSnapshotScheduler,
+    ) -> Result<Option<SnapshotJob>, KernelError> {
+        self.jobs.remove_job(&scheduler.scheduler_id);
+        if !scheduler.enabled {
+            return Ok(None);
+        }
+        let Some(job) = create_job(scheduler)? else {
+            return Ok(None);
+        };
+        self.jobs.put_job(job.clone());
+        Ok(Some(job))
+    }
+}
+
+#[allow(dead_code)]
+fn _ensure_criteria(_: TopicSnapshotSchedulerCriteria) {}
+
+pub fn build_page_criteria(
+    topic_id: Option<crate::model::TopicId>,
+    frequency: Option<Vec<TopicSnapshotFrequency>>,
+    tenant_id: Option<crate::model::TenantId>,
+    page_number: u64,
+    page_size: u64,
+) -> TopicSnapshotSchedulerCriteria {
+    TopicSnapshotSchedulerCriteria {
+        topic_id,
+        frequency,
+        tenant_id,
+        page_number,
+        page_size,
+    }
+}

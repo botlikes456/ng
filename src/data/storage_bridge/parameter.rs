@@ -344,7 +344,14 @@ async fn evaluate_constant_segment(
         return Ok(apply_string_prefix(prefix, value));
     }
     if variable == "&now" {
-        return Ok(Value::DateTime(ctx.clock.now()));
+        let now = ctx.clock.now();
+        if prefix.is_empty() {
+            return Ok(Value::DateTime(now));
+        }
+        return Ok(Value::String(format!(
+            "{prefix}{}",
+            now.format("%Y-%m-%d %H:%M:%S")
+        )));
     }
     if variable == "&old" {
         if !prefix.is_empty() {
@@ -548,6 +555,7 @@ fn translate_date_format(format: &str) -> String {
 }
 
 fn apply_move_pattern(date: NaiveDateTime, pattern: &str) -> Result<NaiveDateTime, DataError> {
+    let pattern: String = pattern.chars().filter(|ch| !ch.is_whitespace()).collect();
     let chars: Vec<char> = pattern.chars().collect();
     let mut result = date;
     let mut index = 0usize;
@@ -587,35 +595,52 @@ fn apply_move_pattern(date: NaiveDateTime, pattern: &str) -> Result<NaiveDateTim
     Ok(result)
 }
 
-fn move_year(date: NaiveDate, op: char, value: i64) -> NaiveDate {
+fn try_to_move_date(date: NaiveDateTime, year: i32, month: u32, day: u32) -> NaiveDateTime {
+    let month_clamped = month.clamp(1, 12);
+    let last_day = days_in_month(year, month_clamped);
+    let day = day.clamp(1, last_day);
+    let moved = NaiveDate::from_ymd_opt(year, month_clamped, day).unwrap_or(date.date());
+    NaiveDateTime::new(moved, date.time())
+}
+
+fn move_year(date: NaiveDateTime, op: char, value: i64) -> NaiveDateTime {
     let year = match op {
         '+' => date.year() as i64 + value,
         '-' => date.year() as i64 - value,
         _ => value,
     };
-    NaiveDate::from_ymd_opt(year as i32, date.month(), date.day()).unwrap_or(date)
+    try_to_move_date(date, year as i32, date.month(), date.day())
 }
 
-fn move_month(date: NaiveDate, op: char, value: i64) -> NaiveDate {
-    let month = match op {
+fn move_month(date: NaiveDateTime, op: char, value: i64) -> NaiveDateTime {
+    match op {
         '+' => {
-            let total = date.year() as i64 * 12 + (date.month() as i64 - 1) + value;
-            (
-                total.div_euclid(12) as i32,
-                (total.rem_euclid(12) + 1) as u32,
-            )
+            let years = value / 12;
+            let months = value % 12;
+            let mut year = date.year() as i64 + years;
+            let mut month = date.month() as i64 + months;
+            if month > 12 {
+                year += 1;
+                month -= 12;
+            }
+            try_to_move_date(date, year as i32, month as u32, date.day())
         }
         '-' => {
-            let total = date.year() as i64 * 12 + (date.month() as i64 - 1) - value;
-            (
-                total.div_euclid(12) as i32,
-                (total.rem_euclid(12) + 1) as u32,
-            )
+            let years = value / 12;
+            let months = value % 12;
+            let mut year = date.year() as i64 - years;
+            let mut month = date.month() as i64 - months;
+            if month < 1 {
+                year -= 1;
+                month += 12;
+            }
+            try_to_move_date(date, year as i32, month as u32, date.day())
         }
-        _ => (date.year(), value as u32),
-    };
-    let day = date.day().min(days_in_month(month.0, month.1));
-    NaiveDate::from_ymd_opt(month.0, month.1, day).unwrap_or(date)
+        _ => {
+            let month = value.clamp(1, 12) as u32;
+            try_to_move_date(date, date.year(), month, date.day())
+        }
+    }
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {
@@ -636,80 +661,164 @@ fn apply_move_component(
     value: i64,
 ) -> Result<NaiveDateTime, DataError> {
     Ok(match flag {
-        'Y' => {
-            let new_date = move_year(date.date(), op, value);
-            NaiveDateTime::new(new_date, date.time())
-        }
-        'M' => {
-            let new_date = move_month(date.date(), op, value);
-            NaiveDateTime::new(new_date, date.time())
-        }
+        'Y' => move_year(date, op, value),
+        'M' => move_month(date, op, value),
         'D' => {
-            let day = match op {
-                '+' => date.day() as i64 + value,
-                '-' => date.day() as i64 - value,
-                _ => value,
-            };
-            let day = day.clamp(1, days_in_month(date.year(), date.month()) as i64) as u32;
-            NaiveDateTime::new(
-                NaiveDate::from_ymd_opt(date.year(), date.month(), day).unwrap_or(date.date()),
-                date.time(),
-            )
+            if value == 99 {
+                let day = days_in_month(date.year(), date.month());
+                NaiveDateTime::new(
+                    NaiveDate::from_ymd_opt(date.year(), date.month(), day).unwrap_or(date.date()),
+                    date.time(),
+                )
+            } else {
+                match op {
+                    '+' => date + chrono::Duration::days(value),
+                    '-' => date - chrono::Duration::days(value),
+                    _ => {
+                        let day = value.max(1) as u32;
+                        try_to_move_date(date, date.year(), date.month(), day)
+                    }
+                }
+            }
         }
-        'h' => {
-            let hour = match op {
-                '+' => (date.hour() as i64 + value) % 24,
-                '-' => (date.hour() as i64 - value).rem_euclid(24),
-                _ => value,
-            };
-            NaiveDateTime::new(
-                date.date(),
-                NaiveTime::from_hms_opt(hour as u32, date.minute(), date.second())
-                    .unwrap_or_else(|| date.time()),
-            )
-        }
-        'm' => {
-            let minute = match op {
-                '+' => (date.minute() as i64 + value).rem_euclid(60),
-                '-' => (date.minute() as i64 - value).rem_euclid(60),
-                _ => value,
-            };
-            NaiveDateTime::new(
-                date.date(),
-                NaiveTime::from_hms_opt(date.hour(), minute as u32, date.second())
-                    .unwrap_or_else(|| date.time()),
-            )
-        }
-        's' => {
-            let second = match op {
-                '+' => (date.second() as i64 + value).rem_euclid(60),
-                '-' => (date.second() as i64 - value).rem_euclid(60),
-                _ => value,
-            };
-            NaiveDateTime::new(
-                date.date(),
-                NaiveTime::from_hms_opt(date.hour(), date.minute(), second as u32)
-                    .unwrap_or_else(|| date.time()),
-            )
-        }
+        'h' => match op {
+            '+' => date + chrono::Duration::hours(value),
+            '-' => date - chrono::Duration::hours(value),
+            _ => {
+                let hour = value.clamp(0, 23) as u32;
+                NaiveDateTime::new(
+                    date.date(),
+                    NaiveTime::from_hms_opt(hour, date.minute(), date.second())
+                        .unwrap_or_else(|| date.time()),
+                )
+            }
+        },
+        'm' => match op {
+            '+' => date + chrono::Duration::minutes(value),
+            '-' => date - chrono::Duration::minutes(value),
+            _ => {
+                let minute = value.clamp(0, 59) as u32;
+                NaiveDateTime::new(
+                    date.date(),
+                    NaiveTime::from_hms_opt(date.hour(), minute, date.second())
+                        .unwrap_or_else(|| date.time()),
+                )
+            }
+        },
+        's' => match op {
+            '+' => date + chrono::Duration::seconds(value),
+            '-' => date - chrono::Duration::seconds(value),
+            _ => {
+                let second = value.clamp(0, 59) as u32;
+                NaiveDateTime::new(
+                    date.date(),
+                    NaiveTime::from_hms_opt(date.hour(), date.minute(), second)
+                        .unwrap_or_else(|| date.time()),
+                )
+            }
+        },
         _ => date,
     })
 }
 
-fn year_diff(end: NaiveDateTime, start: NaiveDateTime) -> i64 {
-    let mut years = end.year() - start.year();
-    if (end.month(), end.day()) < (start.month(), start.day()) {
-        years -= 1;
+fn year_diff(end_date: NaiveDateTime, start_date: NaiveDateTime) -> i64 {
+    let (end_year, end_month, end_day) = (end_date.year(), end_date.month(), end_date.day());
+    let (start_year, start_month, start_day) =
+        (start_date.year(), start_date.month(), start_date.day());
+    if end_year == start_year {
+        0
+    } else if end_year > start_year {
+        if end_month == start_month {
+            if end_day >= start_day {
+                (end_year - start_year) as i64
+            } else if end_month == 2 {
+                let last_day = days_in_month(end_year, end_month);
+                if end_day == last_day && start_day >= end_day {
+                    (end_year - start_year) as i64
+                } else {
+                    (end_year - start_year - 1) as i64
+                }
+            } else {
+                (end_year - start_year - 1) as i64
+            }
+        } else if end_month > start_month {
+            (end_year - start_year) as i64
+        } else {
+            (end_year - start_year - 1) as i64
+        }
+    } else if end_month == start_month {
+        if end_day > start_day {
+            if end_month == 2 {
+                let last_day = days_in_month(start_year, start_month);
+                if start_day == last_day {
+                    (end_year - start_year) as i64
+                } else {
+                    (end_year - start_year + 1) as i64
+                }
+            } else {
+                (end_year - start_year + 1) as i64
+            }
+        } else {
+            (end_year - start_year) as i64
+        }
+    } else if end_month > start_month {
+        (end_year - start_year + 1) as i64
+    } else {
+        (end_year - start_year) as i64
     }
-    years as i64
 }
 
-fn month_diff(end: NaiveDateTime, start: NaiveDateTime) -> i64 {
-    let mut months = (end.year() - start.year()) * 12 + (end.month() as i32 - start.month() as i32);
-    if end.day() < start.day() {
-        months -= 1;
+fn month_diff(end_date: NaiveDateTime, start_date: NaiveDateTime) -> i64 {
+    let (end_year, end_month, end_day) = (end_date.year(), end_date.month(), end_date.day());
+    let (start_year, start_month, start_day) =
+        (start_date.year(), start_date.month(), start_date.day());
+    let end_month_i = end_month as i64;
+    let start_month_i = start_month as i64;
+    if end_year == start_year {
+        if end_month == start_month {
+            0
+        } else if end_month > start_month {
+            if end_day >= start_day {
+                end_month_i - start_month_i
+            } else {
+                let last_day = days_in_month(end_year, end_month);
+                if last_day == end_day && start_day >= end_day {
+                    end_month_i - start_month_i
+                } else {
+                    end_month_i - start_month_i - 1
+                }
+            }
+        } else if end_day > start_day {
+            let last_day = days_in_month(start_year, start_month);
+            if last_day == start_day && end_day >= start_day {
+                end_month_i - start_month_i
+            } else {
+                end_month_i - start_month_i + 1
+            }
+        } else {
+            end_month_i - start_month_i
+        }
+    } else if end_year > start_year {
+        if end_day >= start_day {
+            (end_year - start_year) as i64 * 12 + end_month_i - start_month_i
+        } else {
+            let last_day = days_in_month(end_year, end_month);
+            if last_day == end_day && start_day >= end_day {
+                (end_year - start_year) as i64 * 12 + end_month_i - start_month_i
+            } else {
+                (end_year - start_year) as i64 * 12 + end_month_i - start_month_i + 1
+            }
+        }
+    } else if end_day > start_day {
+        let last_day = days_in_month(start_year, start_month);
+        if last_day == start_day && end_day >= start_day {
+            (end_year - start_year + 1) as i64 * 12 + 12 - end_month_i + start_month_i
+        } else {
+            (end_year - start_year + 1) as i64 * 12 + 12 - end_month_i + start_month_i - 1
+        }
+    } else {
+        (end_year - start_year + 1) as i64 * 12 + 12 - end_month_i + start_month_i
     }
-    months as i64
 }
 
 fn evaluate_computed_parameter(

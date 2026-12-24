@@ -56,7 +56,7 @@ impl TopicTrigger {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineTriggerData {
     #[serde(default)]
@@ -69,4 +69,41 @@ pub struct PipelineTriggerData {
     pub tenant_id: Option<TenantId>,
     #[serde(default)]
     pub trace_id: Option<TraceId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineTriggerDataWithPat {
+    #[serde(flatten)]
+    pub trigger: PipelineTriggerData,
+    #[serde(default)]
+    pub pat: Option<String>,
+}
+
+fn default_received() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineTriggerResult {
+    #[serde(default = "default_received")]
+    pub received: bool,
+    #[serde(default)]
+    pub trace_id: Option<TraceId>,
+    #[serde(default)]
+    pub internal_data_id: String,
+    #[serde(default)]
+    pub log_id: Option<String>,
+}
+
+impl Default for PipelineTriggerResult {
+    fn default() -> Self {
+        Self {
+            received: true,
+            trace_id: None,
+            internal_data_id: String::new(),
+            log_id: None,
+        }
+    }
 }
