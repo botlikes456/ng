@@ -3,3 +3,6 @@
 .idea
 .env
 .claude/
+
+/porting/
+/CLAUDE.md
