@@ -46,12 +46,3 @@ images). To finish this task:
 3. Assert real broker behavior and verify the previously uncovered lines and functions in
    `cargo llvm-cov --workspace --tests`.
 4. Do not fake broker behavior, skip failure paths, or add coverage exclusions.
-
-## 2. Other deferred scope (for reference)
-
-- **Task Hub subsystem** (`watchmen-task-hub`, `watchmen-rest-task-hub`,
-  `watchmen-taskhub-client`): intentionally paused as the lowest-priority upstream draft
-  prototype not integrated with the engines. See the local porting checklist in
-  `porting/`.
-- **JS/TS frontends and clients**: excluded from the current Rust backend + Rust CLI
-  porting scope per user decision.

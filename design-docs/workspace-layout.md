@@ -284,3 +284,67 @@ Option **(B)** selected: Phase 0 includes driving all existing core code to 100%
 coverage (lines, functions, branches) with genuine tests. Starting baseline is ~72.32%
 lines, 70.96% functions, 74.93% regions, with PostgreSQL and MySQL integration tests
 passing.
+
+## Follow-up design change (deferred, not yet implemented)
+
+Status: Proposed for a later change; current Phase 0 implementation still has
+`pager.rs`, `error.rs`, and `capabilities.rs` in `ng-model` and thin re-export modules in
+`ng-storage`.
+
+### Problem
+
+Putting `StorageError` and `BackendKind`/`Capability` in `ng-model` makes the model layer
+aware of storage-layer error/capability concepts. They were moved only to keep
+`Pageable::validate() -> Result<(), StorageError>` unchanged while breaking the
+`model`/`storage` module cycle. This violates the project module-boundary design
+principle: a module must not know about or import concepts it cannot see in its own
+domain (`model` must not know about `storage`; storage is introduced only in the kernel
+or persistence layer). The same principle applies to all modules/crates.
+
+### Selected design (to implement later)
+
+Keep storage errors inside `ng-storage` and convert at the boundary:
+
+1. **`ng-model`** keeps only `pager.rs` (`Pageable`, `compute_page`, `page_offset`).
+   `Pageable::validate()` returns a model-owned error, e.g.:
+
+   ```rust
+   pub enum PageableError {
+       InvalidPageNumber,
+       InvalidPageSize,
+   }
+   ```
+
+   with `Display`/`Error` implementations preserving the current messages
+   (`"page number must be greater than zero"`, `"page size must be greater than zero"`).
+
+2. **`ng-storage`**:
+   - Moves `error.rs` and `capabilities.rs` back into `ng-storage` (including
+     `StorageError`, `ConstraintKind`, `BackendKind`, `Capability`,
+     `StorageCapabilities`, and `capability_for_schema_change`).
+   - Keeps `ng-storage/src/pager.rs` as `pub use ng_model::pager::*;`.
+   - Adds `From<PageableError> for StorageError`, mapping to
+     `StorageError::InvalidCriteria { message }` with the existing message text.
+
+3. **Callers (`ng-backend`, `ng-kernel`)** continue using
+   `request.pageable.validate()?`; `?` converts `PageableError` into `StorageError`
+   through the `From` implementation. Resulting error variants and messages are unchanged.
+
+4. Update `ng-model/Cargo.toml` (remove `thiserror` if no longer used by model code) and
+   adjust module declarations/imports (`ng-model` no longer references storage errors;
+   `ng-storage` owns its error and capability modules directly).
+
+### Compatibility impact
+
+- Only direct callers of `Pageable::validate()` observe the new return type
+  `Result<(), PageableError>`; in-repo callers use `?` in functions returning
+  `StorageError` and remain source-compatible.
+- Public paths `ng::storage::{StorageError, BackendKind, Capability, ...}` stay unchanged
+  because those types live in `ng-storage` again.
+- Tests should verify `PageableError` messages and `StorageError` conversion equivalence.
+
+### Verification when implemented
+
+- `cargo test --workspace`, `cargo test --workspace --no-default-features`,
+  `cargo clippy --workspace --all-targets --all-features`
+- Coverage remains at the required level for touched files with genuine tests.
