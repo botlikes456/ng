@@ -2069,33 +2069,114 @@ checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 name = "ng"
 version = "0.1.0"
 dependencies = [
- "aes",
  "async-trait",
  "axum",
  "base64 0.22.1",
  "bigdecimal",
+ "chrono",
+ "http-body-util",
+ "ng-backend",
+ "ng-data-kernel",
+ "ng-kernel",
+ "ng-model",
+ "ng-storage",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "ng-backend"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bigdecimal",
  "bytes",
  "chrono",
  "deadpool-postgres",
- "futures",
- "http-body-util",
  "indexmap",
- "lapin",
- "md5",
  "mysql_async",
+ "ng-model",
+ "ng-storage",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
+name = "ng-data-kernel"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "async-trait",
+ "base64 0.22.1",
+ "bigdecimal",
+ "chrono",
+ "indexmap",
+ "md5",
+ "ng-model",
+ "ng-storage",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.23",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "ng-kernel"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bigdecimal",
+ "chrono",
+ "futures",
+ "lapin",
+ "ng-backend",
+ "ng-data-kernel",
+ "ng-model",
+ "ng-storage",
  "rand 0.8.8",
  "reqwest",
  "rskafka",
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
  "thiserror 2.0.23",
  "tokio",
- "tokio-postgres",
- "toml",
- "tower",
  "tracing",
+]
+
+[[package]]
+name = "ng-model"
+version = "0.1.0"
+dependencies = [
+ "bigdecimal",
+ "chrono",
+ "indexmap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.23",
+]
+
+[[package]]
+name = "ng-storage"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bigdecimal",
+ "chrono",
+ "ng-model",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -17,3 +17,7 @@ Each document records:
 - [Application Configuration](../ng.toml) — single application configuration shared by
   runtime and tests; `[snowflake_id]` holds Snowflake settings with built-in defaults and
   commented keys for values that have no safe default.
+- [Workspace Layout and Core Crate Split](./workspace-layout.md) — Phase 0 Cargo
+  workspace structure, core crate boundaries, cycle-breaking, and compatibility facade.
+- [Suspended Tasks](./suspend-tasks.md) — Tasks intentionally deferred due to unavailable
+  environment or out-of-scope decisions (currently live Kafka/RabbitMQ broker test paths).

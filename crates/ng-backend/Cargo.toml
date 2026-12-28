@@ -1,0 +1,25 @@
+[package]
+name = "ng-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SQL and in-memory storage backends for ng"
+
+[features]
+default = []
+backend-postgres = ["dep:tokio-postgres", "dep:deadpool-postgres", "dep:bytes"]
+backend-mysql = ["dep:mysql_async"]
+
+[dependencies]
+async-trait = { workspace = true }
+bigdecimal = { workspace = true }
+bytes = { workspace = true, optional = true }
+chrono = { workspace = true }
+deadpool-postgres = { workspace = true, optional = true }
+indexmap = { workspace = true }
+mysql_async = { workspace = true, optional = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true, optional = true }
+ng-model = { path = "../ng-model" }
+ng-storage = { path = "../ng-storage" }

@@ -1,6 +1,6 @@
-pub mod backend;
-pub mod config;
-pub mod data;
-pub mod kernel;
-pub mod model;
-pub mod storage;
+pub use ng_backend as backend;
+pub use ng_data_kernel as data;
+pub use ng_data_kernel::config;
+pub use ng_kernel as kernel;
+pub use ng_model as model;
+pub use ng_storage as storage;

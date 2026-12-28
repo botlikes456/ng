@@ -6,13 +6,17 @@ Rust implementation of the core 南公 capabilities: topics, topic data, SQL sto
 
 ## Modules
 
-| Module | Description |
+The repository is a Cargo workspace. The root `ng` crate is a facade re-exporting the core
+crates so existing `ng::model`, `ng::storage`, `ng::backend`, `ng::data`, `ng::kernel`, and
+`ng::config` paths remain valid.
+
+| Crate | Description |
 |---|---|
-| [model](./src/model) | Domain models, values, rows, IDs, triggers, and monitor logs |
-| [storage](./src/storage) | Neutral `Storage` traits, criteria/sort/pager AST, schema AST, capabilities, and errors |
-| [backend](./src/backend) | SQL renderers and drivers, plus the in-memory backend |
-| [data](./src/data) | Topic schema, shapers, table specs, metadata services, encryption, Snowflake IDs, and the storage bridge |
-| [kernel](./src/kernel) | Compilation, runtime, actions, monitor log sinks, dispatch scheduling, and external writers |
+| [`ng-model`](./crates/ng-model) | Domain models, values, rows, IDs, triggers, monitor logs, and pagination |
+| [`ng-storage`](./crates/ng-storage) | Neutral `Storage` traits, criteria/sort/request/schema AST |
+| [`ng-backend`](./crates/ng-backend) | SQL renderers and drivers, plus the in-memory backend |
+| [`ng-data-kernel`](./crates/ng-data-kernel) | Topic schema, shapers, table specs, metadata services, encryption, Snowflake IDs, storage bridge, and config |
+| [`ng-kernel`](./crates/ng-kernel) | Compilation, runtime, actions, monitor log sinks, dispatch scheduling, external writers, and surfaces |
 
 ## Requirements
 
@@ -25,36 +29,42 @@ Rust implementation of the core 南公 capabilities: topics, topic data, SQL sto
 cargo build
 cargo test
 cargo test --no-default-features
-cargo clippy --all-targets --all-features
+cargo clippy --workspace --all-targets --all-features
 ```
 
 ## Architecture
 
 ```text
-model
-  ^        ^
-storage   data
-  ^         ^
-backend     kernel
+ng-model
+   ^
+ng-storage        -> ng-model
+   ^
+ng-backend        -> ng-model, ng-storage
+ng-data-kernel    -> ng-model, ng-storage
+ng-kernel         -> ng-model, ng-storage, ng-data-kernel
+ng (root facade)  -> ng-model, ng-storage, ng-backend, ng-data-kernel, ng-kernel
 ```
 
-- `model`: domain models, values, rows, IDs, triggers, and monitor logs.
-- `storage`: neutral `Storage` traits, criteria/sort/pager AST, schema AST, capabilities, and
-  errors.
-- `backend`: SQL renderers and drivers, plus the in-memory backend. SQL drivers are direct:
-  `tokio-postgres` with `deadpool-postgres`, and `mysql_async`. There is no ORM or query
-  builder; `backend::sql::dialect::SqlDialect` owns all dialect-specific SQL generation.
-- `data`: topic schema, shapers, table specs, metadata services, encryption, Snowflake IDs,
-  and the storage bridge.
-- `kernel`: compilation, runtime, actions, monitor log sinks, dispatch scheduling, and
-  external writers.
+- `ng-model`: domain models, values, rows, IDs, triggers, monitor logs, pagination, and the
+  shared storage error/capability types.
+- `ng-storage`: neutral `Storage` traits, criteria/sort/request/schema AST, re-exporting
+  pagination and error/capability types from `ng-model`.
+- `ng-backend`: SQL renderers and drivers, plus the in-memory backend. SQL drivers are
+  direct: `tokio-postgres` with `deadpool-postgres`, and `mysql_async`. There is no ORM or
+  query builder; `sql::dialect::SqlDialect` owns all dialect-specific SQL generation.
+- `ng-data-kernel`: topic schema, shapers, table specs, metadata services, encryption,
+  Snowflake IDs, storage bridge, and application config.
+- `ng-kernel`: compilation, runtime, actions, monitor log sinks, dispatch scheduling,
+  external writers, and surfaces.
 
 ## Features
 
+Root `ng` features forward to `ng-backend`:
+
 ```toml
 default = ["backend-postgres", "backend-mysql"]
-backend-postgres = ["dep:tokio-postgres", "dep:deadpool-postgres", "dep:bytes"]
-backend-mysql = ["dep:mysql_async"]
+backend-postgres = ["ng-backend/backend-postgres"]
+backend-mysql = ["ng-backend/backend-mysql"]
 test-support = []
 ```
 
@@ -63,7 +73,7 @@ test-support = []
 ```bash
 cargo test
 cargo test --no-default-features
-cargo clippy --all-targets --all-features
+cargo clippy --workspace --all-targets --all-features
 ```
 
 Golden fixtures live in `tests/golden/` and cover model JSON shapes, topic table specs,

@@ -1,27 +1,37 @@
-[package]
-name = "ng"
+[workspace]
+members = [
+    "crates/ng-backend",
+    "crates/ng-data-kernel",
+    "crates/ng-kernel",
+    "crates/ng-model",
+    "crates/ng-storage",
+]
+default-members = [
+    ".",
+    "crates/ng-backend",
+    "crates/ng-data-kernel",
+    "crates/ng-kernel",
+    "crates/ng-model",
+    "crates/ng-storage",
+]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Core 南公 capabilities implemented in Rust"
 
-[features]
-default = ["backend-postgres", "backend-mysql"]
-backend-postgres = ["dep:tokio-postgres", "dep:deadpool-postgres", "dep:bytes"]
-backend-mysql = ["dep:mysql_async"]
-test-support = []
-
-[dependencies]
+[workspace.dependencies]
 aes = "0.8"
 async-trait = "0.1"
 base64 = "0.22"
 bigdecimal = { version = "0.4", features = ["serde"] }
-bytes = { version = "1", optional = true }
+bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
-deadpool-postgres = { version = "0.14", optional = true }
+deadpool-postgres = "0.14"
 indexmap = { version = "2", features = ["serde"] }
 md5 = "0.7"
-mysql_async = { version = "0.34", optional = true, default-features = false, features = ["default-rustls"] }
+mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"] }
 rand = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rskafka = { version = "0.6", default-features = false }
@@ -34,11 +44,41 @@ serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
 toml = "0.9"
-tokio-postgres = { version = "0.7", optional = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
 tracing = "0.1"
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[package]
+name = "ng"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core 南公 capabilities implemented in Rust"
+
+[features]
+default = ["backend-postgres", "backend-mysql"]
+backend-postgres = ["ng-backend/backend-postgres"]
+backend-mysql = ["ng-backend/backend-mysql"]
+test-support = []
+
+[dependencies]
+ng-backend = { path = "crates/ng-backend", default-features = false }
+ng-data-kernel = { path = "crates/ng-data-kernel" }
+ng-kernel = { path = "crates/ng-kernel" }
+ng-model = { path = "crates/ng-model" }
+ng-storage = { path = "crates/ng-storage" }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "test-util", "time", "net", "io-util"] }
-tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
+async-trait = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+bigdecimal = { workspace = true }
+chrono = { workspace = true }
+http-body-util = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "net", "io-util"] }
+tower = { workspace = true }
+tracing = { workspace = true }
