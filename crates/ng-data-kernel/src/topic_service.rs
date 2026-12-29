@@ -80,7 +80,7 @@ impl TopicService {
         topic.last_modified_at = Some(now);
         topic.last_modified_by = ctx.principal.actor_id();
         let schema = self.cache_schema(topic)?;
-        let row = serialize_topic(topic)?;
+        let row = serialize_topic(topic);
         self.storage.insert(&self.table, &row).await?;
         if self.sync_structure
             && let Some(data_source_id) = &topic.data_source_id
@@ -130,7 +130,7 @@ impl TopicService {
         topic.last_modified_by = ctx.principal.actor_id();
         topic.version = existing.version + 1;
         let schema = self.cache_schema(topic)?;
-        let row = serialize_topic(topic)?;
+        let row = serialize_topic(topic);
         let mut update_values = row;
         update_values.shift_remove("topic_id");
         let criteria = Criteria::new(vec![
@@ -314,14 +314,14 @@ impl TopicService {
     }
 }
 
-fn enum_to_value<T: serde::Serialize>(value: &T) -> Result<Value, DataError> {
-    match serde_json::to_value(value).map_err(|error| DataError::invalid_data(error.to_string()))? {
-        serde_json::Value::String(text) => Ok(Value::String(text)),
-        other => Ok(Value::from_json(other)),
+fn enum_to_value<T: serde::Serialize>(value: &T) -> Value {
+    match serde_json::to_value(value).expect("topic enum serialization cannot fail") {
+        serde_json::Value::String(text) => Value::String(text),
+        other => Value::from_json(other),
     }
 }
 
-pub fn serialize_topic(topic: &Topic) -> Result<ng_model::Row, DataError> {
+pub fn serialize_topic(topic: &Topic) -> ng_model::Row {
     let mut row = ng_model::Row::new();
     row.insert(
         "topic_id".to_string(),
@@ -336,8 +336,8 @@ pub fn serialize_topic(topic: &Topic) -> Result<ng_model::Row, DataError> {
             .map(Value::String)
             .unwrap_or(Value::Null),
     );
-    row.insert("type".to_string(), enum_to_value(&topic.topic_type)?);
-    row.insert("kind".to_string(), enum_to_value(&topic.kind)?);
+    row.insert("type".to_string(), enum_to_value(&topic.topic_type));
+    row.insert("kind".to_string(), enum_to_value(&topic.kind));
     row.insert(
         "data_source_id".to_string(),
         topic
@@ -381,7 +381,7 @@ pub fn serialize_topic(topic: &Topic) -> Result<ng_model::Row, DataError> {
             .unwrap_or(Value::Null),
     );
     row.insert("version".to_string(), Value::Int(topic.version));
-    Ok(row)
+    row
 }
 
 pub fn deserialize_topic(row: &ng_model::Row) -> Result<Topic, DataError> {
@@ -427,22 +427,13 @@ pub fn deserialize_topic(row: &ng_model::Row) -> Result<Topic, DataError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct FailingSerialize;
-
-    impl serde::Serialize for FailingSerialize {
-        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            Err(<S::Error as serde::ser::Error>::custom("boom"))
-        }
-    }
+    use crate::test_support::TestStorage;
+    use ng_model::Row;
+    use std::sync::Arc;
 
     enum ProbeSerialize {
         Text,
         Number,
-        Error,
     }
 
     impl serde::Serialize for ProbeSerialize {
@@ -453,36 +444,186 @@ mod tests {
             match self {
                 Self::Text => serializer.serialize_str("probe"),
                 Self::Number => serializer.serialize_u32(7),
-                Self::Error => Err(<S::Error as serde::ser::Error>::custom("probe error")),
             }
         }
     }
 
     #[test]
     fn enum_to_value_supports_non_string_and_reports_errors() {
-        assert_eq!(enum_to_value(&42u32).unwrap(), Value::Int(42));
+        assert_eq!(enum_to_value(&42u32), Value::Int(42));
         assert_eq!(
-            enum_to_value(&vec![1, 2]).unwrap(),
+            enum_to_value(&vec![1, 2]),
             Value::Array(vec![Value::Int(1), Value::Int(2)])
         );
         assert_eq!(
-            enum_to_value(&ProbeSerialize::Text).unwrap(),
+            enum_to_value(&ProbeSerialize::Text),
             Value::String("probe".into())
         );
         assert_eq!(
-            enum_to_value(&ProbeSerialize::Number).unwrap(),
+            enum_to_value(&ProbeSerialize::Number),
             Value::Int(7)
         );
-        assert!(
-            enum_to_value(&ProbeSerialize::Error)
-                .unwrap_err()
-                .to_string()
-                .contains("probe error")
-        );
-        let error = enum_to_value(&FailingSerialize).unwrap_err();
-        assert!(matches!(
-            error,
-            DataError::InvalidData { message } if message.contains("boom")
-        ));
+
     }
+    struct FailAfterIds {
+        calls: std::sync::atomic::AtomicUsize,
+        fail_after: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::internal_id::IdGenerator for FailAfterIds {
+        async fn next_id(&self) -> Result<i64, DataError> {
+            let index = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if index >= self.fail_after {
+                return Err(DataError::id_generation("id boom"));
+            }
+            Ok(index as i64 + 1)
+        }
+    }
+
+    fn topic_with_blank_ids() -> Topic {
+        Topic {
+            name: "orders".to_string(),
+            factors: vec![Factor {
+                name: "id".to_string(),
+                factor_type: Some(ng_model::FactorType::Text),
+                ..Factor::default()
+            }],
+            ..Topic::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn topic_service_propagates_storage_id_resolver_and_schema_errors() {
+        let context = crate::DataContext::new(crate::Principal::new("tenant-1"));
+        let resolver = Arc::new(crate::storage_resolver::StaticStorageResolver::new());
+
+        for fail_after in 0..2 {
+            let storage = Arc::new(TestStorage::new());
+            let service = TopicService::new(storage, resolver.clone()).with_structure_sync(false);
+            let mut topic = topic_with_blank_ids();
+            let ctx = context
+                .clone()
+                .with_ids(Arc::new(FailAfterIds {
+                    calls: std::sync::atomic::AtomicUsize::new(0),
+                    fail_after,
+                }));
+            assert!(service.create(&mut topic, &ctx).await.is_err());
+        }
+
+        for fail_at in 0..3 {
+            let storage = Arc::new(TestStorage::new());
+            let service =
+                TopicService::new(storage.clone(), resolver.clone()).with_structure_sync(false);
+            storage.fail_at(Some(fail_at));
+            let mut topic = topic_with_blank_ids();
+            let created = service.create(&mut topic, &context).await;
+            if fail_at == 0 {
+                assert!(created.is_err());
+            } else {
+                assert!(created.is_ok());
+            }
+
+            storage.fail_at(Some(fail_at));
+            let mut updated = topic.clone();
+            updated.name = "updated".into();
+            let _ = service.update(&mut updated, &context).await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service.delete(&topic.topic_id, &context).await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service.find_by_id(&topic.topic_id).await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service
+                .find_by_name("orders", &ng_model::TenantId::new("tenant-1"))
+                .await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service.find_all(None).await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service.schema_by_id(&topic.topic_id).await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service
+                .schema_by_name("orders", &ng_model::TenantId::new("tenant-1"))
+                .await;
+
+            let _ = service.schema_of(&topic).await;
+        }
+
+        // Invalid topic schema errors.
+        let storage = Arc::new(TestStorage::new());
+        let service = TopicService::new(storage.clone(), resolver.clone()).with_structure_sync(false);
+        let mut invalid = Topic {
+            name: "   ".to_string(),
+            ..Topic::default()
+        };
+        assert!(service.create(&mut invalid, &context).await.is_err());
+        let mut invalid_duplicate = topic_with_blank_ids();
+        invalid_duplicate.factors.push(Factor {
+            name: "id".to_string(),
+            factor_type: Some(ng_model::FactorType::Text),
+            ..Factor::default()
+        });
+        assert!(service.create(&mut invalid_duplicate, &context).await.is_err());
+        let mut topic = topic_with_blank_ids();
+        service.create(&mut topic, &context).await.unwrap();
+        assert!(service.schema_of(&Topic {
+            name: "   ".to_string(),
+            ..Topic::default()
+        })
+        .await
+        .is_err());
+        let schema_cached = service.schema_by_name("orders", &ng_model::TenantId::new("tenant-1")).await.unwrap();
+        assert!(schema_cached.is_some());
+
+        // Resolver failures during structure sync.
+        let mut with_ds = topic_with_blank_ids();
+        with_ds.topic_id = TopicId::new("ds-topic");
+        with_ds.data_source_id = Some(ng_model::DataSourceId::new("missing"));
+        let sync_service = TopicService::new(Arc::new(TestStorage::new()), resolver.clone());
+        assert!(sync_service.create(&mut with_ds, &context).await.is_err());
+        let mut existing = topic_with_blank_ids();
+        existing.topic_id = TopicId::new("ds-existing");
+        let storage_for_existing = Arc::new(TestStorage::new());
+        let service_existing =
+            TopicService::new(storage_for_existing, resolver.clone()).with_structure_sync(false);
+        service_existing.create(&mut existing, &context).await.unwrap();
+        existing.data_source_id = Some(ng_model::DataSourceId::new("missing"));
+        let failing = TopicService::new(Arc::new(TestStorage::new()), resolver.clone());
+        assert!(failing.update(&mut existing, &context).await.is_err());
+
+        // Malformed rows in listing methods.
+        let storage = Arc::new(TestStorage::new());
+        let mut bad = Row::new();
+        bad.insert("topic_id".into(), Value::String("bad".into()));
+        bad.insert("name".into(), Value::String("bad".into()));
+        bad.insert("tenant_id".into(), Value::String("tenant-1".into()));
+        bad.insert("factors".into(), Value::String("not-json".into()));
+        ng_storage::StorageOps::insert(
+            storage.as_ref(),
+            &TableRef::new("topics"),
+            &bad,
+        )
+        .await
+        .unwrap();
+        let service = TopicService::new(storage, resolver).with_structure_sync(false);
+        assert!(service.find_by_id(&TopicId::new("bad")).await.is_err());
+        assert!(service
+            .find_by_name("bad", &ng_model::TenantId::new("tenant-1"))
+            .await
+            .is_err());
+        assert!(service.find_all(None).await.is_err());
+        assert!(service.schema_by_id(&TopicId::new("bad")).await.is_err());
+        assert!(service
+            .schema_by_name("bad", &ng_model::TenantId::new("tenant-1"))
+            .await
+            .is_err());
+    }
+
 }

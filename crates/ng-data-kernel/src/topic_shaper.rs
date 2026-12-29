@@ -83,9 +83,11 @@ impl TopicShaper {
                 if self.is_synonym() {
                     let mut row = Row::new();
                     for factor in self.schema.column_factors() {
-                        if let Some(column) = self.schema.column_for_factor(&factor.name) {
+                        let column = self
+                            .schema
+                            .column_for_factor(&factor.name)
+                            .expect("column factor always maps to a column");
                             self.serialize_factor(data, factor.name.trim(), column, &mut row);
-                        }
                     }
                     row
                 } else {
@@ -95,9 +97,11 @@ impl TopicShaper {
                         data.get(RAW_DATA_COLUMN).cloned().unwrap_or(Value::Null),
                     );
                     for factor in self.schema.column_factors() {
-                        if let Some(column) = self.schema.column_for_factor(&factor.name) {
+                        let column = self
+                            .schema
+                            .column_for_factor(&factor.name)
+                            .expect("column factor always maps to a column");
                             self.serialize_factor(data, factor.name.trim(), column, &mut row);
-                        }
                     }
                     row
                 }
@@ -122,9 +126,11 @@ impl TopicShaper {
                     row
                 };
                 for factor in self.schema.column_factors() {
-                    if let Some(column) = self.schema.column_for_factor(&factor.name) {
+                    let column = self
+                        .schema
+                        .column_for_factor(&factor.name)
+                        .expect("column factor always maps to a column");
                         self.serialize_factor(data, factor.name.trim(), column, &mut row);
-                    }
                 }
                 row
             }
@@ -138,12 +144,14 @@ impl TopicShaper {
                 if self.is_synonym() {
                     let mut temp = Row::new();
                     for factor in self.schema.column_factors() {
-                        if let Some(column) = self.schema.column_for_factor(&factor.name) {
+                        let column = self
+                            .schema
+                            .column_for_factor(&factor.name)
+                            .expect("column factor always maps to a column");
                             temp.insert(
                                 factor.name.trim().to_string(),
                                 row.get(column).cloned().unwrap_or(Value::Null),
                             );
-                        }
                     }
                     let mut data = Row::new();
                     for (name, value) in &temp {
@@ -165,9 +173,11 @@ impl TopicShaper {
                         row.get(RAW_DATA_COLUMN).cloned().unwrap_or(Value::Null),
                     );
                     for factor in self.schema.column_factors() {
-                        if let Some(column) = self.schema.column_for_factor(&factor.name) {
+                        let column = self
+                            .schema
+                            .column_for_factor(&factor.name)
+                            .expect("column factor always maps to a column");
                             self.deserialize_column(row, column, factor.name.trim(), &mut data);
-                        }
                     }
                     Ok(data)
                 }
@@ -192,9 +202,11 @@ impl TopicShaper {
                     data
                 };
                 for factor in self.schema.column_factors() {
-                    if let Some(column) = self.schema.column_for_factor(&factor.name) {
+                    let column = self
+                        .schema
+                        .column_for_factor(&factor.name)
+                        .expect("column factor always maps to a column");
                         self.deserialize_column(row, column, factor.name.trim(), &mut data);
-                    }
                 }
                 Ok(data)
             }

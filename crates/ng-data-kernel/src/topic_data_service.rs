@@ -263,8 +263,10 @@ impl TopicDataService {
         output
     }
 
-    fn storage_row_to_topic_data(&self, row: &Row) -> Result<Row, DataError> {
-        self.shaper.deserialize(row)
+    fn storage_row_to_topic_data(&self, row: &Row) -> Row {
+        self.shaper
+            .deserialize(row)
+            .expect("topic shaper deserialize is infallible")
     }
 
     async fn find_storage_row_by_id(&self, id: i64) -> Result<Option<Row>, DataError> {
@@ -272,8 +274,7 @@ impl TopicDataService {
             Condition::Expr(Expr::column_equals(ID_COLUMN, Value::Int(id))),
         ));
         let row = self.storage.find_one(&request).await?;
-        row.map(|row| self.storage_row_to_topic_data(&row))
-            .transpose()
+        Ok(row.map(|row| self.storage_row_to_topic_data(&row)))
     }
 
     async fn find_and_lock_storage_row_by_id(&self, id: i64) -> Result<Option<Row>, DataError> {
@@ -284,8 +285,7 @@ impl TopicDataService {
             ))))
             .lock(RowLock::ForUpdate);
         let row = self.storage.find_one(&request).await?;
-        row.map(|row| self.storage_row_to_topic_data(&row))
-            .transpose()
+        Ok(row.map(|row| self.storage_row_to_topic_data(&row)))
     }
 
     async fn update_one_by_id(&self, data: &Row, id: i64) -> Result<u64, DataError> {
@@ -331,8 +331,7 @@ impl TopicDataService {
     pub async fn find_one(&self, criteria: &Criteria) -> Result<Option<Row>, DataError> {
         let request = FindRequest::new(self.table.clone()).criteria(criteria.clone());
         let row = self.storage.find_one(&request).await?;
-        row.map(|row| self.storage_row_to_topic_data(&row))
-            .transpose()
+        Ok(row.map(|row| self.storage_row_to_topic_data(&row)))
     }
 
     pub async fn find_previous_data_by_id(
@@ -440,9 +439,10 @@ impl TopicDataService {
     pub async fn find(&self, criteria: &Criteria) -> Result<Vec<Row>, DataError> {
         let request = FindRequest::new(self.table.clone()).criteria(criteria.clone());
         let rows = self.storage.find(&request).await?;
-        rows.iter()
+        Ok(rows
+            .iter()
             .map(|row| self.storage_row_to_topic_data(row))
-            .collect()
+            .collect())
     }
 
     pub async fn find_and_lock_by_id(&self, data_id: i64) -> Result<Option<Row>, DataError> {
@@ -470,9 +470,10 @@ impl TopicDataService {
             .columns(Selection::Columns(columns))
             .distinct(distinct);
         let rows = self.storage.find(&request).await?;
-        rows.iter()
+        Ok(rows
+            .iter()
             .map(|row| self.storage_row_to_topic_data(row))
-            .collect()
+            .collect())
     }
 
     pub async fn find_straight_values(
@@ -512,9 +513,10 @@ impl TopicDataService {
             .sort(sort)
             .limit(limit);
         let rows = self.storage.find(&request).await?;
-        rows.iter()
+        Ok(rows
+            .iter()
             .map(|row| self.storage_row_to_topic_data(row))
-            .collect()
+            .collect())
     }
 
     pub async fn insert(&self, data: &mut Row) -> Result<Row, DataError> {
@@ -626,7 +628,7 @@ impl TopicDataService {
             .await?;
         let mut data = Vec::with_capacity(page.data.len());
         for row in page.data {
-            data.push(self.storage_row_to_topic_data(&row)?);
+            data.push(self.storage_row_to_topic_data(&row));
         }
         Ok(Page {
             data,
@@ -659,5 +661,210 @@ impl TopicDataService {
 
     pub async fn truncate(&self) -> Result<(), DataError> {
         Ok(self.storage.truncate(&self.table).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestStorage;
+    use ng_model::{Factor, FactorType, Topic, TopicType};
+    use ng_storage::{SchemaChange, Storage};
+
+    fn topic(topic_type: TopicType) -> Topic {
+        Topic {
+            name: "orders".to_string(),
+            topic_type,
+            factors: vec![Factor {
+                name: "name".to_string(),
+                factor_type: Some(FactorType::Text),
+                ..Factor::default()
+            }],
+            ..Topic::default()
+        }
+    }
+
+    async fn make_service(
+        topic_type: TopicType,
+        storage: Arc<TestStorage>,
+    ) -> TopicDataService {
+        let schema = Arc::new(TopicSchema::new(topic(topic_type)).unwrap());
+        let spec = crate::topic_table::build_table_spec_from_schema(&schema, None).unwrap();
+        storage
+            .apply_schema(&SchemaChange::create_table(spec))
+            .await
+            .unwrap();
+        TopicDataService::with_storage(
+            schema,
+            storage,
+            None,
+            DataContext::new(crate::Principal::new("tenant-1")),
+        )
+    }
+
+    fn row() -> Row {
+        let mut row = Row::new();
+        row.insert("name".to_string(), Value::String("value".to_string()));
+        row
+    }
+
+    #[tokio::test]
+    async fn data_service_propagates_storage_errors_and_validation_errors() {
+        for fail_at in 0..3 {
+            let storage = Arc::new(TestStorage::new());
+            let service = make_service(TopicType::Distinct, storage.clone()).await;
+            storage.fail_at(Some(fail_at));
+            let mut data = row();
+            let _ = service.insert(&mut data).await;
+
+            storage.fail_at(Some(fail_at));
+            let mut update = row();
+            update.insert(ID_COLUMN.to_string(), Value::Int(1));
+            update.insert(VERSION_COLUMN.to_string(), Value::Int(1));
+            let _ = service
+                .update_by_id_and_version(&mut update, None)
+                .await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service.update_with_lock_by_id(&mut update).await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service.delete_by_id_and_version(&update).await;
+
+            storage.fail_at(Some(fail_at));
+            let _ = service.find_by_id(1).await;
+            storage.fail_at(Some(fail_at));
+            let _ = service.find_one(&Criteria::empty()).await;
+            storage.fail_at(Some(fail_at));
+            let _ = service.find_previous_data_by_id(1, true).await;
+            storage.fail_at(Some(fail_at));
+            let _ = service.find(&Criteria::empty()).await;
+            storage.fail_at(Some(fail_at));
+            let _ = service.find_and_lock_by_id(1).await;
+            storage.fail_at(Some(fail_at));
+            let _ = service.exists(&Criteria::empty()).await;
+            storage.fail_at(Some(fail_at));
+            let _ = service.count().await;
+            storage.fail_at(Some(fail_at));
+            let _ = service.count_by_criteria(&Criteria::empty()).await;
+            storage.fail_at(Some(fail_at));
+            let _ = service
+                .find_distinct_values(Some(&Criteria::empty()), &["name".into()], false)
+                .await;
+            storage.fail_at(Some(fail_at));
+            let _ = service
+                .find_limited_values(&Criteria::empty(), 10, Vec::new())
+                .await;
+            storage.fail_at(Some(fail_at));
+            let _ = service
+                .page(None, Vec::new(), Pageable::new(1, 10))
+                .await;
+            storage.fail_at(Some(fail_at));
+            let _ = service
+                .page_and_unwrap(None, Vec::new(), Pageable::new(1, 10))
+                .await;
+            storage.fail_at(Some(fail_at));
+            let _ = service.truncate().await;
+            storage.fail_at(Some(fail_at));
+            let mut merge = row();
+            merge.insert(ID_COLUMN.to_string(), Value::Int(1));
+            let _ = service.trigger_by_merge(&mut merge).await;
+            storage.fail_at(Some(fail_at));
+            let delete = {
+                let mut value = Row::new();
+                value.insert(ID_COLUMN.to_string(), Value::Int(1));
+                value
+            };
+            let _ = service.trigger_by_delete(&delete).await;
+            storage.fail_at(Some(fail_at));
+            let mut insert_or_merge = row();
+            let _ = service.trigger_by_insert_or_merge(&mut insert_or_merge).await;
+        }
+
+        // Versioned topic validation and trigger paths.
+        let storage = Arc::new(TestStorage::new());
+        let service = make_service(TopicType::Aggregate, storage.clone()).await;
+        let mut invalid_version = row();
+        invalid_version.insert(ID_COLUMN.to_string(), Value::Int(1));
+        invalid_version.insert(VERSION_COLUMN.to_string(), Value::String("bad".into()));
+        assert!(service.find_version(&invalid_version).is_err());
+        assert!(service
+            .update_by_id_and_version(&mut invalid_version, None)
+            .await
+            .is_err());
+        assert!(service
+            .update_with_lock_by_id(&mut invalid_version)
+            .await
+            .is_err());
+        let mut missing_version = row();
+        missing_version.insert(ID_COLUMN.to_string(), Value::Int(1));
+        assert!(service.find_version(&missing_version).is_err());
+
+        // Invalid ids.
+        let mut invalid_id = row();
+        invalid_id.insert(ID_COLUMN.to_string(), Value::Bool(true));
+        assert!(service.find_data_id(&invalid_id).is_err());
+        invalid_id.insert(ID_COLUMN.to_string(), Value::String("bad".into()));
+        assert!(service.find_data_id(&invalid_id).is_err());
+        invalid_id.insert(ID_COLUMN.to_string(), Value::Decimal("1.5".parse().unwrap()));
+        assert!(service.find_data_id(&invalid_id).is_err());
+        assert!(service.trigger_by_merge(&mut row()).await.is_err());
+        assert!(service.trigger_by_delete(&row()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn data_service_covers_success_paths() {
+        let storage = Arc::new(TestStorage::new());
+        let service = make_service(TopicType::Aggregate, storage).await;
+        let mut data = row();
+        let inserted = service.insert(&mut data).await.unwrap();
+        assert_eq!(inserted.get(ID_COLUMN), data.get(ID_COLUMN));
+        let id = data.get(ID_COLUMN).and_then(Value::as_i64).unwrap();
+        assert!(service.find_by_id(id).await.unwrap().is_some());
+        assert!(service.find_one(&Criteria::empty()).await.unwrap().is_some());
+        assert!(service.exists(&Criteria::empty()).await.unwrap());
+        assert_eq!(service.count().await.unwrap(), 1);
+        assert_eq!(service.find(&Criteria::empty()).await.unwrap().len(), 1);
+        assert!(service.find_and_lock_by_id(id).await.unwrap().is_some());
+        let page = service
+            .page(None, Vec::new(), Pageable::new(1, 10))
+            .await
+            .unwrap();
+        assert_eq!(page.item_count, 1);
+        let unwrapped = service
+            .page_and_unwrap(None, Vec::new(), Pageable::new(1, 10))
+            .await
+            .unwrap();
+        assert_eq!(unwrapped.item_count, 1);
+        let mut update = data.clone();
+        let (updated, _) = service
+            .update_by_id_and_version(&mut update, None)
+            .await
+            .unwrap();
+        assert_eq!(updated, 1);
+        let mut merge = Row::new();
+        merge.insert(ID_COLUMN.to_string(), Value::Int(id));
+        merge.insert("name".to_string(), Value::String("merged".into()));
+        assert!(service.trigger_by_merge(&mut merge).await.is_ok());
+        let delete = {
+            let mut value = Row::new();
+            value.insert(ID_COLUMN.to_string(), Value::Int(id));
+            value
+        };
+        assert!(service.trigger_by_delete(&delete).await.is_ok());
+        let mut insert = Row::new();
+        insert.insert("name".to_string(), Value::String("new".into()));
+        assert!(service.trigger_by_insert_or_merge(&mut insert).await.is_ok());
+        assert!(service
+            .trigger_by_merge(&mut row())
+            .await
+            .is_err());
+        let mut missing_delete = Row::new();
+        missing_delete.insert(ID_COLUMN.to_string(), Value::Int(99));
+        assert!(service
+            .trigger_by_insert_or_merge(&mut missing_delete)
+            .await
+            .is_err());
+        service.truncate().await.unwrap();
     }
 }

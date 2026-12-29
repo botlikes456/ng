@@ -16,6 +16,8 @@ pub mod snowflake_prefetch;
 pub mod snowflake_worker;
 pub mod storage_bridge;
 pub mod storage_resolver;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod topic_data_service;
 pub mod topic_schema;
 pub mod topic_service;

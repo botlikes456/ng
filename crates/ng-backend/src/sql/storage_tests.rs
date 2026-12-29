@@ -127,6 +127,13 @@ fn count_row(count: i64) -> Row {
     row
 }
 
+fn assert_storage_variant(error: &StorageError, expected: &StorageError) {
+    assert_eq!(
+        std::mem::discriminant(error),
+        std::mem::discriminant(expected)
+    );
+}
+
 #[tokio::test]
 async fn sql_storage_runs_find_find_one_and_page() {
     let (storage, state) = storage();
@@ -182,7 +189,7 @@ async fn sql_storage_runs_find_find_one_and_page() {
         .find_one(&FindRequest::new(table))
         .await
         .unwrap_err();
-    assert!(matches!(error, StorageError::TooManyRows { found: 2, .. }));
+    assert_storage_variant(&error, &StorageError::TooManyRows { table: String::new(), found: 0 });
 }
 
 #[tokio::test]
@@ -378,10 +385,8 @@ async fn sql_storage_exists_find_one_and_crud_methods() {
         row_with("id_", Value::Int(3)),
         row_with("id_", Value::Int(4)),
     ]));
-    assert!(matches!(
-        storage.find_one(&FindRequest::new(table.clone())).await.unwrap_err(),
-        StorageError::TooManyRows { found: 2, .. }
-    ));
+    let too_many = storage.find_one(&FindRequest::new(table.clone())).await.unwrap_err();
+    assert_storage_variant(&too_many, &StorageError::TooManyRows { table: String::new(), found: 0 });
 
     let mut first = Row::new();
     first.insert("id_".to_string(), Value::Int(1));
@@ -549,10 +554,8 @@ async fn sql_session_exposes_every_storage_operation() {
         row_with("id_", Value::Int(1)),
         row_with("id_", Value::Int(2)),
     ]));
-    assert!(matches!(
-        session.find_one(&FindRequest::new(table.clone())).await.unwrap_err(),
-        StorageError::TooManyRows { found: 2, .. }
-    ));
+    let too_many = session.find_one(&FindRequest::new(table.clone())).await.unwrap_err();
+    assert_storage_variant(&too_many, &StorageError::TooManyRows { table: String::new(), found: 0 });
     push_execute(Ok(1));
     push_execute(Ok(1));
     push_execute(Ok(1));

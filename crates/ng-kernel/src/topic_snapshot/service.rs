@@ -12,22 +12,28 @@ use ng_storage::{
     UpdateRequest,
 };
 
-fn invalid_data_from_json(error: serde_json::Error) -> DataError {
-    DataError::invalid_data(error.to_string())
+fn filter_value(filter: &ng_model::ParameterJoint) -> Value {
+    Value::from_json(
+        serde_json::to_value(filter).expect("parameter joint serialization cannot fail"),
+    )
 }
 
-fn enum_value<T: serde::Serialize>(value: &T) -> Result<Value, DataError> {
-    match serde_json::to_value(value).map_err(invalid_data_from_json)? {
-        serde_json::Value::String(text) => Ok(Value::String(text)),
-        other => Ok(Value::from_json(other)),
-    }
+fn frequency_value(frequency: TopicSnapshotFrequency) -> Value {
+    let text = match frequency {
+        TopicSnapshotFrequency::Daily => "daily",
+        TopicSnapshotFrequency::Weekly => "weekly",
+        TopicSnapshotFrequency::Monthly => "monthly",
+    };
+    Value::String(text.to_string())
 }
 
-fn to_json_value<T: serde::Serialize>(value: &T) -> Result<Value, DataError> {
-    match serde_json::to_value(value).map_err(invalid_data_from_json)? {
-        serde_json::Value::Null => Ok(Value::Null),
-        other => Ok(Value::from_json(other)),
-    }
+fn lock_status_value(status: TopicSnapshotJobLockStatus) -> Value {
+    let text = match status {
+        TopicSnapshotJobLockStatus::Ready => "ready",
+        TopicSnapshotJobLockStatus::Fail => "fail",
+        TopicSnapshotJobLockStatus::Success => "success",
+    };
+    Value::String(text.to_string())
 }
 
 fn parse_enum<T: serde::de::DeserializeOwned>(value: String, what: &str) -> Result<T, DataError> {
@@ -35,7 +41,7 @@ fn parse_enum<T: serde::de::DeserializeOwned>(value: String, what: &str) -> Resu
         .map_err(|error| DataError::invalid_data(format!("{what}: {error}")))
 }
 
-pub fn serialize_scheduler(scheduler: &TopicSnapshotScheduler) -> Result<Row, DataError> {
+pub fn serialize_scheduler(scheduler: &TopicSnapshotScheduler) -> Row {
     let mut row = Row::new();
     row.insert(
         "scheduler_id".to_string(),
@@ -65,11 +71,11 @@ pub fn serialize_scheduler(scheduler: &TopicSnapshotScheduler) -> Result<Row, Da
             .map(|id| Value::String(id.to_string()))
             .unwrap_or(Value::Null),
     );
-    row.insert("frequency".to_string(), enum_value(&scheduler.frequency)?);
+    row.insert("frequency".to_string(), frequency_value(scheduler.frequency));
     row.insert(
         "filter".to_string(),
         match &scheduler.filter {
-            Some(filter) => to_json_value(filter)?,
+            Some(filter) => filter_value(filter),
             None => Value::Null,
         },
     );
@@ -133,7 +139,7 @@ pub fn serialize_scheduler(scheduler: &TopicSnapshotScheduler) -> Result<Row, Da
             .unwrap_or(Value::Null),
     );
     row.insert("version".to_string(), Value::Int(scheduler.version));
-    Ok(row)
+    row
 }
 
 pub fn deserialize_scheduler(row: &Row) -> Result<TopicSnapshotScheduler, DataError> {
@@ -172,7 +178,7 @@ pub fn deserialize_scheduler(row: &Row) -> Result<TopicSnapshotScheduler, DataEr
     })
 }
 
-pub fn serialize_job_lock(lock: &TopicSnapshotJobLock) -> Result<Row, DataError> {
+pub fn serialize_job_lock(lock: &TopicSnapshotJobLock) -> Row {
     let mut row = Row::new();
     row.insert(
         "lock_id".to_string(),
@@ -186,13 +192,13 @@ pub fn serialize_job_lock(lock: &TopicSnapshotJobLock) -> Result<Row, DataError>
         "scheduler_id".to_string(),
         Value::String(lock.scheduler_id.to_string()),
     );
-    row.insert("frequency".to_string(), enum_value(&lock.frequency)?);
+    row.insert("frequency".to_string(), frequency_value(lock.frequency));
     row.insert(
         "process_date".to_string(),
         lock.process_date.map(Value::Date).unwrap_or(Value::Null),
     );
     row.insert("row_count".to_string(), Value::Int(lock.row_count));
-    row.insert("status".to_string(), enum_value(&lock.status)?);
+    row.insert("status".to_string(), lock_status_value(lock.status));
     row.insert(
         "user_id".to_string(),
         lock.user_id
@@ -204,7 +210,7 @@ pub fn serialize_job_lock(lock: &TopicSnapshotJobLock) -> Result<Row, DataError>
         "created_at".to_string(),
         lock.created_at.map(Value::DateTime).unwrap_or(Value::Null),
     );
-    Ok(row)
+    row
 }
 
 pub fn deserialize_job_lock(row: &Row) -> Result<TopicSnapshotJobLock, DataError> {
@@ -278,7 +284,7 @@ impl TopicSnapshotSchedulerService {
         scheduler.created_by = ctx.principal.actor_id();
         scheduler.last_modified_at = Some(now);
         scheduler.last_modified_by = ctx.principal.actor_id();
-        let row = serialize_scheduler(scheduler)?;
+        let row = serialize_scheduler(scheduler);
         self.storage.insert(&self.table, &row).await?;
         Ok(scheduler.clone())
     }
@@ -319,7 +325,7 @@ impl TopicSnapshotSchedulerService {
         scheduler.last_modified_at = Some(ctx.clock.now());
         scheduler.last_modified_by = ctx.principal.actor_id();
         scheduler.version = existing.version + 1;
-        let mut values = serialize_scheduler(scheduler)?;
+        let mut values = serialize_scheduler(scheduler);
         values.shift_remove("scheduler_id");
         let criteria = Criteria::new(vec![
             Condition::Expr(Expr::column_equals(
@@ -451,13 +457,13 @@ impl TopicSnapshotSchedulerService {
             if frequencies.len() == 1 {
                 conditions.push(Condition::Expr(Expr::column_equals(
                     "frequency",
-                    enum_value(&frequencies[0])?,
+                    frequency_value(frequencies[0]),
                 )));
             } else {
                 let values = frequencies
                     .iter()
-                    .map(enum_value)
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|frequency| frequency_value(*frequency))
+                    .collect::<Vec<_>>();
                 conditions.push(Condition::Expr(Expr::column_in("frequency", values)));
             }
         }
@@ -525,10 +531,7 @@ impl TopicSnapshotJobLockService {
         }
         lock.tenant_id = ctx.tenant_id().clone();
         lock.created_at = Some(ctx.clock.now());
-        if lock.status == TopicSnapshotJobLockStatus::Ready && lock.row_count == 0 {
-            // default status already ready
-        }
-        let row = serialize_job_lock(lock)?;
+        let row = serialize_job_lock(lock);
         self.storage.insert(&self.table, &row).await?;
         Ok(lock.clone())
     }
@@ -541,7 +544,7 @@ impl TopicSnapshotJobLockService {
         if lock.lock_id.is_blank() {
             return Err(DataError::invalid_data("snapshot lock id is required"));
         }
-        let mut values = serialize_job_lock(lock)?;
+        let mut values = serialize_job_lock(lock);
         values.shift_remove("lock_id");
         let criteria = Criteria::single(Condition::Expr(Expr::column_equals(
             "lock_id",
@@ -583,7 +586,7 @@ impl TopicSnapshotJobLockService {
                 "scheduler_id",
                 Value::String(scheduler_id.to_string()),
             )),
-            Condition::Expr(Expr::column_equals("frequency", enum_value(&frequency)?)),
+            Condition::Expr(Expr::column_equals("frequency", frequency_value(frequency))),
             Condition::Expr(Expr::column_equals(
                 "process_date",
                 Value::Date(process_date),
@@ -601,49 +604,56 @@ impl TopicSnapshotJobLockService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::Serialize;
-
-    enum NonString {
-        Value,
-    }
-
-    impl Serialize for NonString {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            serializer.serialize_u64(7)
-        }
-    }
 
     #[test]
-    fn enum_value_and_to_json_value_cover_non_string_and_null_serialization() {
-        assert_eq!(enum_value(&NonString::Value).unwrap(), Value::Int(7));
-        assert_eq!(to_json_value(&NonString::Value).unwrap(), Value::Int(7));
-        assert_eq!(to_json_value(&()).unwrap(), Value::Null);
+    fn frequency_and_lock_status_values_cover_all_variants() {
         assert_eq!(
-            enum_value(&TopicSnapshotFrequency::Weekly).unwrap(),
+            frequency_value(TopicSnapshotFrequency::Daily),
+            Value::String("daily".into())
+        );
+        assert_eq!(
+            frequency_value(TopicSnapshotFrequency::Weekly),
             Value::String("weekly".into())
+        );
+        assert_eq!(
+            frequency_value(TopicSnapshotFrequency::Monthly),
+            Value::String("monthly".into())
+        );
+        assert_eq!(
+            lock_status_value(TopicSnapshotJobLockStatus::Ready),
+            Value::String("ready".into())
+        );
+        assert_eq!(
+            lock_status_value(TopicSnapshotJobLockStatus::Fail),
+            Value::String("fail".into())
+        );
+        assert_eq!(
+            lock_status_value(TopicSnapshotJobLockStatus::Success),
+            Value::String("success".into())
         );
     }
 
-    struct FailingSerialize;
-
-    impl Serialize for FailingSerialize {
-        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            Err(serde::ser::Error::custom("serialize boom"))
-        }
-    }
-
     #[test]
-    fn serialization_errors_are_mapped_to_invalid_data() {
-        let error = enum_value(&FailingSerialize).unwrap_err();
-        assert!(error.to_string().contains("serialize boom"));
-        let error = to_json_value(&FailingSerialize).unwrap_err();
-        assert!(error.to_string().contains("serialize boom"));
+    fn serialize_scheduler_and_lock_cover_filter_and_optional_fields() {
+        let scheduler = TopicSnapshotScheduler {
+            frequency: TopicSnapshotFrequency::Monthly,
+            filter: Some(ng_model::ParameterJoint::default()),
+            ..TopicSnapshotScheduler::default()
+        };
+        let row = serialize_scheduler(&scheduler);
+        assert_eq!(row.get("frequency"), Some(&Value::String("monthly".into())));
+        assert!(row.get("filter").and_then(Value::as_object).is_some());
+        let no_filter = serialize_scheduler(&TopicSnapshotScheduler::default());
+        assert_eq!(no_filter.get("filter"), Some(&Value::Null));
+
+        let lock = TopicSnapshotJobLock {
+            frequency: TopicSnapshotFrequency::Daily,
+            status: TopicSnapshotJobLockStatus::Success,
+            ..TopicSnapshotJobLock::default()
+        };
+        let row = serialize_job_lock(&lock);
+        assert_eq!(row.get("frequency"), Some(&Value::String("daily".into())));
+        assert_eq!(row.get("status"), Some(&Value::String("success".into())));
     }
 
     #[test]
@@ -654,5 +664,11 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("invalid snapshot frequency"));
+        let error = parse_enum::<TopicSnapshotJobLockStatus>(
+            "unknown".to_string(),
+            "invalid snapshot status",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("invalid snapshot status"));
     }
 }

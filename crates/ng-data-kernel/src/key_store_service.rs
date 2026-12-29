@@ -114,4 +114,16 @@ mod tests {
         assert_eq!(key_store.created_at, Some(created));
         assert_eq!(key_store.created_by.as_deref(), Some("user-1"));
     }
+    #[tokio::test]
+    async fn find_by_type_propagates_storage_errors() {
+        let storage = std::sync::Arc::new(crate::test_support::TestStorage::new());
+        storage.fail_at(Some(0));
+        let service = KeyStoreService::new(storage);
+        let error = service
+            .find_by_type("AES", &TenantId::new("t1"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("injected failure"));
+    }
+
 }

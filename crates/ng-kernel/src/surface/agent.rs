@@ -1295,4 +1295,109 @@ mod tests {
         assert_eq!(mapping_action["mapping"][1]["source"], "not-a-parameter");
         assert_eq!(mapping_action["mapping"][2]["source"]["value"], "1");
     }
+    #[test]
+    fn reuse_inner_ids_covers_malformed_and_partial_entries() {
+        let mut agent_stages = vec![
+            json!({
+                "name": "existing",
+                "units": [
+                    "not-a-unit",
+                    {"name": 5},
+                    {"name": "unit-missing-id"},
+                    {"name": "unit", "do": [
+                        "not-an-action",
+                        {"type": "x"},
+                        {"type": "x", "actionId": "from-old"}
+                    ]}
+                ]
+            }),
+            json!("not-a-stage"),
+            json!({"name": "without-existing"}),
+        ];
+        let existing_stages = vec![
+            json!("not-an-object"),
+            json!({"name": 7}),
+            json!({
+                "name": "existing",
+                "units": [
+                    "not-a-unit",
+                    {"name": 9},
+                    {"name": "unit-missing-id"},
+                    {"name": "unit", "unitId": "unit-id", "do": [
+                        "not-an-action",
+                        {"type": "x"},
+                        {"type": "x", "actionId": "old-action"}
+                    ]}
+                ]
+            }),
+        ];
+        reuse_inner_ids(&mut agent_stages, &existing_stages);
+        assert!(agent_stages[0].get("stageId").is_none());
+        assert!(agent_stages[0]["units"][2].get("unitId").is_none());
+        assert_eq!(agent_stages[0]["units"][3]["unitId"], "unit-id");
+        assert_eq!(
+            agent_stages[0]["units"][3]["do"][2]["actionId"],
+            "old-action"
+        );
+        assert_eq!(agent_stages[2], json!({"name": "without-existing"}));
+
+        let mut with_stage_id = vec![json!({"name": "existing", "units": []})];
+        let with_id_existing = vec![json!({
+            "name": "existing",
+            "stageId": "stage-1"
+        })];
+        reuse_inner_ids(&mut with_stage_id, &with_id_existing);
+        assert_eq!(with_stage_id[0]["stageId"], "stage-1");
+
+        let mut non_object_agent = vec![json!(3)];
+        let object_existing = vec![json!({
+            "name": "existing",
+            "stageId": "stage-1"
+        })];
+        reuse_inner_ids(&mut non_object_agent, &object_existing);
+        assert_eq!(non_object_agent[0], json!(3));
+    }
+
+    #[test]
+    fn agent_structs_deserialize_and_serialize_cover_field_validation() {
+        for invalid in [
+            json!({"name": 1}),
+            json!({"sourceTopicName": 1}),
+            json!({"type": 1}),
+            json!({"enabled": "yes"}),
+            json!({"validated": 1}),
+            json!({"conditional": "no"}),
+        ] {
+            assert!(serde_json::from_value::<AgentPipelineYaml>(invalid).is_err());
+        }
+        let yaml = AgentPipelineYaml {
+            name: "p".into(),
+            source_topic_name: "s".into(),
+            trigger_type: Some("insert".into()),
+            enabled: Some(true),
+            validated: Some(false),
+            conditional: Some(true),
+            on: Some(json!({"filters": []})),
+            stages: Some(vec![json!({"name": "stage"})]),
+        };
+        let encoded = serde_json::to_value(&yaml).unwrap();
+        assert_eq!(encoded["name"], "p");
+        let result = AgentPipelineUpsertResult {
+            action: "create".into(),
+            dry_run: true,
+            pipeline: Some(json!({})),
+            topic_id_mapping: BTreeMap::new(),
+            factor_id_mapping: BTreeMap::new(),
+        };
+        assert_eq!(serde_json::to_value(&result).unwrap()["action"], "create");
+        let decoded: AgentPipelineUpsertResult =
+            serde_json::from_value(serde_json::to_value(&result).unwrap()).unwrap();
+        assert_eq!(decoded.action, "create");
+        assert!(serde_json::from_value::<AgentPipelineUpsertResult>(json!({
+            "action": 1,
+            "dryRun": true
+        }))
+        .is_err());
+    }
+
 }

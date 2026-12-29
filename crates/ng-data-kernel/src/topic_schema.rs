@@ -256,9 +256,9 @@ impl TopicSchema {
         self.aid_hierarchy
     }
 
-    pub fn initialize_default_values(&self, row: &mut Row) -> Result<(), DataError> {
+    pub fn initialize_default_values(&self, row: &mut Row) {
         if !self.should_initialize_default_values() {
-            return Ok(());
+            return;
         }
         for (factor, default) in &self.default_fields {
             let segments = path_segments(&factor.name);
@@ -267,10 +267,9 @@ impl TopicSchema {
             }
             default_on_object(row, &segments, default);
         }
-        Ok(())
     }
 
-    pub fn cast_date_or_time(&self, row: &mut Row) -> Result<(), DataError> {
+    pub fn cast_date_or_time(&self, row: &mut Row) {
         for factor in &self.temporal_factors {
             let factor_type = factor
                 .factor_type
@@ -281,7 +280,6 @@ impl TopicSchema {
             }
             temporal_on_object(row, &segments, factor_type);
         }
-        Ok(())
     }
 
     pub async fn encrypt(&self, row: &mut Row, ctx: &DataContext) -> Result<(), DataError> {
@@ -363,8 +361,8 @@ impl TopicSchema {
         row: &mut Row,
         ctx: &DataContext,
     ) -> Result<(), DataError> {
-        self.initialize_default_values(row)?;
-        self.cast_date_or_time(row)?;
+        self.initialize_default_values(row);
+        self.cast_date_or_time(row);
         self.encrypt(row, ctx).await?;
         self.aid_hierarchy(row, ctx.ids.as_ref()).await?;
         self.flatten(row);
@@ -376,8 +374,8 @@ impl TopicSchema {
         row: &mut Row,
         ctx: &DataContext,
     ) -> Result<(), DataError> {
-        self.initialize_default_values(row)?;
-        self.cast_date_or_time(row)?;
+        self.initialize_default_values(row);
+        self.cast_date_or_time(row);
         self.encrypt(row, ctx).await?;
         Ok(())
     }
@@ -719,7 +717,7 @@ mod tests {
             true,
         )
         .unwrap_err();
-        assert!(matches!(decrypt_error, DataError::Cipher { .. }));
+        assert!(decrypt_error.to_string().contains("encryption failed"));
     }
 
     #[test]
@@ -910,4 +908,24 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn unit_encryptor_covers_required_trait_methods() {
+        let encryptor = UnitEncryptor {
+            fail_encrypt: false,
+            fail_decrypt: false,
+        };
+        assert!(encryptor.accept("TEST"));
+        assert!(!encryptor.accept("OTHER"));
+        assert_eq!(encryptor.key_type(), "TEST");
+        assert_eq!(
+            encryptor.do_decrypt(&Value::Int(7)).unwrap(),
+            Value::Int(7)
+        );
+        assert!(encryptor.is_encrypted(&Value::String("enc:value".to_string())));
+        assert!(!encryptor.is_encrypted(&Value::String("plain".to_string())));
+        assert!(encryptor
+            .create_particular(&serde_json::json!({}))
+            .is_err());
+    }
+
 }

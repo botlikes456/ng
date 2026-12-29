@@ -25,22 +25,28 @@ fn tidy_digits(value: &str) -> String {
     value.chars().filter(|ch| ch.is_ascii_digit()).collect()
 }
 
+fn digits_to_u32(digits: &str) -> u32 {
+    digits
+        .bytes()
+        .fold(0u32, |acc, digit| acc * 10 + u32::from(digit - b'0'))
+}
+
 fn parse_date_part(digits: &str, order: DateOrder) -> Option<NaiveDate> {
     let (year, month, day) = match order {
         DateOrder::YearMonthDay => (
-            digits[0..4].parse::<i32>().ok()?,
-            digits[4..6].parse::<u32>().ok()?,
-            digits[6..8].parse::<u32>().ok()?,
+            digits_to_u32(&digits[0..4]) as i32,
+            digits_to_u32(&digits[4..6]),
+            digits_to_u32(&digits[6..8]),
         ),
         DateOrder::DayMonthYear => (
-            digits[4..8].parse::<i32>().ok()?,
-            digits[2..4].parse::<u32>().ok()?,
-            digits[0..2].parse::<u32>().ok()?,
+            digits_to_u32(&digits[4..8]) as i32,
+            digits_to_u32(&digits[2..4]),
+            digits_to_u32(&digits[0..2]),
         ),
         DateOrder::MonthDayYear => (
-            digits[4..8].parse::<i32>().ok()?,
-            digits[0..2].parse::<u32>().ok()?,
-            digits[2..4].parse::<u32>().ok()?,
+            digits_to_u32(&digits[4..8]) as i32,
+            digits_to_u32(&digits[0..2]),
+            digits_to_u32(&digits[2..4]),
         ),
     };
     NaiveDate::from_ymd_opt(year, month, day)
@@ -57,7 +63,7 @@ fn parse_fraction(digits: &str) -> Option<u32> {
     while padded.len() < 6 {
         padded.push('0');
     }
-    padded.parse::<u32>().ok()
+    Some(digits_to_u32(&padded))
 }
 
 fn parse_date_digits(value: &str) -> Option<(ParsedDateDigits, bool)> {
@@ -87,15 +93,15 @@ fn parse_date_digits(value: &str) -> Option<(ParsedDateDigits, bool)> {
             None => (0, 0, 0, 0),
             Some(rest) => {
                 // Count validation above allows only 4, 6, or 7+ time digits.
-                let hour = rest[0..2].parse::<u32>().ok()?;
-                let minute = rest[2..4].parse::<u32>().ok()?;
+                let hour = digits_to_u32(&rest[0..2]);
+                let minute = digits_to_u32(&rest[2..4]);
                 if rest.len() == 4 {
                     (hour, minute, 0, 0)
                 } else if rest.len() == 6 {
-                    let second = rest[4..6].parse::<u32>().ok()?;
+                    let second = digits_to_u32(&rest[4..6]);
                     (hour, minute, second, 0)
                 } else {
-                    let second = rest[4..6].parse::<u32>().ok()?;
+                    let second = digits_to_u32(&rest[4..6]);
                     let microsecond = parse_fraction(&rest[6..])?;
                     (hour, minute, second, microsecond)
                 }
@@ -141,14 +147,14 @@ pub fn parse_time_string(value: &str) -> Option<NaiveTime> {
     let digits = tidy_digits(value);
     match digits.len() {
         4 => {
-            let hour = digits[0..2].parse::<u32>().ok()?;
-            let minute = digits[2..4].parse::<u32>().ok()?;
+            let hour = digits_to_u32(&digits[0..2]);
+            let minute = digits_to_u32(&digits[2..4]);
             NaiveTime::from_hms_opt(hour, minute, 0)
         }
         6 => {
-            let hour = digits[0..2].parse::<u32>().ok()?;
-            let minute = digits[2..4].parse::<u32>().ok()?;
-            let second = digits[4..6].parse::<u32>().ok()?;
+            let hour = digits_to_u32(&digits[0..2]);
+            let minute = digits_to_u32(&digits[2..4]);
+            let second = digits_to_u32(&digits[4..6]);
             NaiveTime::from_hms_opt(hour, minute, second)
         }
         _ => None,
@@ -451,6 +457,24 @@ pub fn format_masked_date_like(
 
 #[cfg(test)]
 mod tests {
+
+    fn assert_invalid_data(result: Result<Value, DataError>) {
+        let error = result.expect_err("expected invalid data error");
+        assert_eq!(
+            std::mem::discriminant(&error),
+            std::mem::discriminant(&DataError::invalid_data(""))
+        );
+    }
+
+    fn assert_unsupported_factor(result: Result<Value, DataError>) {
+        let error = result.expect_err("expected unsupported factor error");
+        assert_eq!(
+            std::mem::discriminant(&error),
+            std::mem::discriminant(&DataError::UnsupportedFactor {
+                message: String::new()
+            })
+        );
+    }
     use super::*;
     use std::str::FromStr;
 
@@ -644,21 +668,15 @@ mod tests {
         .unwrap();
         assert_eq!(year, Value::Decimal(BigDecimal::from(2026)));
 
-        assert!(matches!(
-            cast_value_for_factor(&Value::Bool(true), &factor(Some(FactorType::Sequence))),
-            Err(DataError::InvalidData { .. })
-        ));
-        assert!(matches!(
-            cast_value_for_factor(
+        assert_invalid_data(cast_value_for_factor(&Value::Bool(true), &factor(Some(FactorType::Sequence))));
+        assert_invalid_data(cast_value_for_factor(
                 &Value::String("abc".into()),
                 &factor(Some(FactorType::Hour))
-            ),
-            Err(DataError::InvalidData { .. })
-        ));
-        assert!(matches!(
-            cast_value_for_factor(&Value::Null, &factor(None)),
-            Ok(Value::Null)
-        ));
+            ));
+        assert_eq!(
+            cast_value_for_factor(&Value::Null, &factor(None)).unwrap(),
+            Value::Null
+        );
         let error = cast_value_for_factor(&Value::Int(1), &factor(None)).unwrap_err();
         assert!(error.to_string().contains("has no type"));
     }
@@ -691,10 +709,7 @@ mod tests {
                 Value::String(expected.to_string())
             );
         }
-        assert!(matches!(
-            cast_value_for_factor(&Value::Array(vec![]), &text),
-            Err(DataError::InvalidData { .. })
-        ));
+        assert_invalid_data(cast_value_for_factor(&Value::Array(vec![]), &text));
 
         let address = factor(Some(FactorType::Email));
         assert_eq!(
@@ -709,10 +724,7 @@ mod tests {
             cast_value_for_factor(&Value::Decimal(BigDecimal::from(2)), &address).unwrap(),
             Value::String("2".into())
         );
-        assert!(matches!(
-            cast_value_for_factor(&Value::Bool(true), &address),
-            Err(DataError::InvalidData { .. })
-        ));
+        assert_invalid_data(cast_value_for_factor(&Value::Bool(true), &address));
 
         let enum_factor = factor(Some(FactorType::Enum));
         assert_eq!(
@@ -727,10 +739,7 @@ mod tests {
             cast_value_for_factor(&Value::Decimal(BigDecimal::from(2)), &enum_factor).unwrap(),
             Value::String("2".into())
         );
-        assert!(matches!(
-            cast_value_for_factor(&Value::Date(date), &enum_factor),
-            Err(DataError::InvalidData { .. })
-        ));
+        assert_invalid_data(cast_value_for_factor(&Value::Date(date), &enum_factor));
     }
 
     #[test]
@@ -758,18 +767,9 @@ mod tests {
                 cast_value_for_factor(&Value::String("20260215".into()), &f).unwrap(),
                 Value::DateTime(midnight)
             );
-            assert!(matches!(
-                cast_value_for_factor(&Value::Time(time), &f),
-                Err(DataError::InvalidData { .. })
-            ));
-            assert!(matches!(
-                cast_value_for_factor(&Value::String("bad".into()), &f),
-                Err(DataError::InvalidData { .. })
-            ));
-            assert!(matches!(
-                cast_value_for_factor(&Value::Int(1), &f),
-                Err(DataError::InvalidData { .. })
-            ));
+            assert_invalid_data(cast_value_for_factor(&Value::Time(time), &f));
+            assert_invalid_data(cast_value_for_factor(&Value::String("bad".into()), &f));
+            assert_invalid_data(cast_value_for_factor(&Value::Int(1), &f));
         }
     }
 
@@ -797,18 +797,9 @@ mod tests {
                 cast_value_for_factor(&Value::String("15022026".into()), &f).unwrap(),
                 Value::Date(date)
             );
-            assert!(matches!(
-                cast_value_for_factor(&Value::Time(time), &f),
-                Err(DataError::InvalidData { .. })
-            ));
-            assert!(matches!(
-                cast_value_for_factor(&Value::String("bad".into()), &f),
-                Err(DataError::InvalidData { .. })
-            ));
-            assert!(matches!(
-                cast_value_for_factor(&Value::Bool(true), &f),
-                Err(DataError::InvalidData { .. })
-            ));
+            assert_invalid_data(cast_value_for_factor(&Value::Time(time), &f));
+            assert_invalid_data(cast_value_for_factor(&Value::String("bad".into()), &f));
+            assert_invalid_data(cast_value_for_factor(&Value::Bool(true), &f));
         }
 
         let f = factor(Some(FactorType::Time));
@@ -828,18 +819,9 @@ mod tests {
             cast_value_for_factor(&Value::String("1345".into()), &f).unwrap(),
             Value::Time(NaiveTime::from_hms_opt(13, 45, 0).unwrap())
         );
-        assert!(matches!(
-            cast_value_for_factor(&Value::Date(date), &f),
-            Err(DataError::InvalidData { .. })
-        ));
-        assert!(matches!(
-            cast_value_for_factor(&Value::String("bad".into()), &f),
-            Err(DataError::InvalidData { .. })
-        ));
-        assert!(matches!(
-            cast_value_for_factor(&Value::Int(1), &f),
-            Err(DataError::InvalidData { .. })
-        ));
+        assert_invalid_data(cast_value_for_factor(&Value::Date(date), &f));
+        assert_invalid_data(cast_value_for_factor(&Value::String("bad".into()), &f));
+        assert_invalid_data(cast_value_for_factor(&Value::Int(1), &f));
     }
 
     #[test]
@@ -877,19 +859,13 @@ mod tests {
                 Value::Bool(false)
             );
         }
-        assert!(matches!(
-            cast_value_for_factor(&Value::String("maybe".into()), &f),
-            Err(DataError::InvalidData { .. })
-        ));
-        assert!(matches!(
-            cast_value_for_factor(&Value::Date(ymd(2026, 2, 15)), &f),
-            Err(DataError::InvalidData { .. })
-        ));
+        assert_invalid_data(cast_value_for_factor(&Value::String("maybe".into()), &f));
+        assert_invalid_data(cast_value_for_factor(&Value::Date(ymd(2026, 2, 15)), &f));
 
         for factor_type in [FactorType::Object, FactorType::Array] {
-            assert!(matches!(
-                cast_value_for_factor(&Value::String("x".into()), &factor(Some(factor_type))),
-                Err(DataError::UnsupportedFactor { .. })
+            assert_unsupported_factor(cast_value_for_factor(
+                &Value::String("x".into()),
+                &factor(Some(factor_type)),
             ));
         }
     }

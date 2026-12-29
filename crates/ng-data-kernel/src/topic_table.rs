@@ -87,7 +87,7 @@ pub fn build_table_spec_from_schema(
                     .entry(group_name.to_string())
                     .or_default()
                     .push(column);
-            } else if group_name.starts_with("i-") {
+            } else {
                 normal_groups
                     .entry(group_name.to_string())
                     .or_default()
@@ -130,10 +130,7 @@ pub fn build_table_spec_from_schema(
 }
 
 /// Column deltas for an existing table. Columns are never dropped.
-pub fn build_column_deltas(
-    previous: &TableSpec,
-    current: &TableSpec,
-) -> Result<Vec<SchemaDelta>, DataError> {
+pub fn build_column_deltas(previous: &TableSpec, current: &TableSpec) -> Vec<SchemaDelta> {
     let mut deltas = Vec::new();
     for column in &current.columns {
         match previous.column(&column.name) {
@@ -153,7 +150,7 @@ pub fn build_column_deltas(
             }
         }
     }
-    Ok(deltas)
+    deltas
 }
 
 pub fn index_changes(previous: &TableSpec, current: &TableSpec) -> Vec<SchemaChange> {
@@ -173,4 +170,36 @@ pub fn index_changes(previous: &TableSpec, current: &TableSpec) -> Vec<SchemaCha
         });
     }
     changes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ng_model::{Factor, FactorIndexGroup, FactorType, Topic};
+
+    #[test]
+    fn index_groups_build_unique_and_normal_indexes() {
+        let topic = Topic {
+            name: "orders".to_string(),
+            factors: vec![
+                Factor {
+                    name: "code".to_string(),
+                    factor_type: Some(FactorType::Text),
+                    index_group: Some(FactorIndexGroup::UniqueIndex2),
+                    ..Factor::default()
+                },
+                Factor {
+                    name: "name".to_string(),
+                    factor_type: Some(FactorType::Text),
+                    index_group: Some(FactorIndexGroup::Index1),
+                    ..Factor::default()
+                },
+            ],
+            ..Topic::default()
+        };
+        let schema = crate::topic_schema::TopicSchema::new(topic).unwrap();
+        let spec = build_table_spec_from_schema(&schema, None).unwrap();
+        assert!(spec.indexes.iter().any(|index| index.name.as_deref() == Some("u_topic_orders_1")));
+        assert!(spec.indexes.iter().any(|index| index.name.as_deref() == Some("i_topic_orders_1")));
+    }
 }

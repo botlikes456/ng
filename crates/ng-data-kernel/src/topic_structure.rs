@@ -36,7 +36,7 @@ pub async fn update_topic_structure(
     }
     let previous = build_topic_table_spec(original_topic, namespace.clone())?;
     let current = build_topic_table_spec(topic, namespace)?;
-    let deltas = build_column_deltas(&previous, &current)?;
+    let deltas = build_column_deltas(&previous, &current);
     if !deltas.is_empty() {
         storage
             .apply_schema(&SchemaChange::AlterTable {

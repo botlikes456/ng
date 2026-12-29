@@ -4735,7 +4735,7 @@ fn topic_schema_defaults_cover_nested_objects_and_arrays() {
         ),
         ("scalar", Value::String("s".into())),
     ]);
-    schema.initialize_default_values(&mut row).unwrap();
+    schema.initialize_default_values(&mut row);
     assert_eq!(row.get("top"), Some(&Value::String("T".into())));
     assert_eq!(row.get("null_top"), Some(&Value::String("N".into())));
     assert_eq!(row.get("existing"), Some(&Value::String("keep".into())));
@@ -4773,7 +4773,7 @@ fn topic_schema_defaults_cover_nested_objects_and_arrays() {
                 .collect(),
         ),
     )]);
-    schema.initialize_default_values(&mut row).unwrap();
+    schema.initialize_default_values(&mut row);
     assert_eq!(
         row.get("address")
             .and_then(Value::as_object)
@@ -4794,7 +4794,7 @@ fn topic_schema_defaults_cover_nested_objects_and_arrays() {
     ))
     .unwrap();
     let mut raw_row = Row::new();
-    raw_schema.initialize_default_values(&mut raw_row).unwrap();
+    raw_schema.initialize_default_values(&mut raw_row);
     assert_eq!(raw_row.get("name"), None);
 
     // Monitor log topic skips defaults entirely.
@@ -4808,7 +4808,7 @@ fn topic_schema_defaults_cover_nested_objects_and_arrays() {
     ))
     .unwrap();
     let mut monitor_row = Row::new();
-    monitor.initialize_default_values(&mut monitor_row).unwrap();
+    monitor.initialize_default_values(&mut monitor_row);
     assert_eq!(monitor_row.get("name"), None);
 }
 
@@ -4898,7 +4898,7 @@ fn topic_schema_casts_temporal_paths_and_collections() {
         ("dt_bad", Value::String("bad".into())),
         ("dt_int", Value::Int(5)),
     ]);
-    schema.cast_date_or_time(&mut row).unwrap();
+    schema.cast_date_or_time(&mut row);
     assert_eq!(
         row.get("dt"),
         Some(&Value::DateTime(
@@ -5780,7 +5780,7 @@ fn topic_table_deltas_and_index_changes() {
         ng::storage::IndexSpec::new(Some("i_new".into()), vec!["c".into()], true),
         ng::storage::IndexSpec::new(None, vec!["d".into()], false),
     ]);
-    let deltas = build_column_deltas(&previous, &current).unwrap();
+    let deltas = build_column_deltas(&previous, &current);
     assert_eq!(
         deltas,
         vec![
@@ -5799,11 +5799,9 @@ fn topic_table_deltas_and_index_changes() {
             },
         ]
     );
-    assert!(build_column_deltas(&current, &current).unwrap().is_empty());
+    assert!(build_column_deltas(&current, &current).is_empty());
     let empty_current = TableSpec::new(TableRef::new("t"), vec![]);
-    assert!(build_column_deltas(&previous, &empty_current)
-        .unwrap()
-        .is_empty());
+    assert!(build_column_deltas(&previous, &empty_current).is_empty());
 
     let changes = index_changes(&previous, &current);
     assert_eq!(changes.len(), 3);
@@ -6264,7 +6262,7 @@ async fn topic_service_create_find_and_schema_cache() {
         ],
     );
     invalid_topic.tenant_id = ctx.tenant_id().clone();
-    let row = serialize_topic(&invalid_topic).unwrap();
+    let row = serialize_topic(&invalid_topic);
     metadata.insert(&TableRef::new("topics"), &row).await.unwrap();
     assert!(service.schema_by_id(&invalid_topic.topic_id).await.is_err());
     assert!(
@@ -6599,7 +6597,7 @@ fn topic_serialization_roundtrips_and_defaults() {
         last_modified_by: Some("u-2".into()),
         version: 5,
     };
-    let row = serialize_topic(&full).unwrap();
+    let row = serialize_topic(&full);
     assert_eq!(
         row.get("type"),
         Some(&Value::String("aggregate".into()))

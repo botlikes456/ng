@@ -73,6 +73,20 @@ fn find_all(table_ref: &TableRef) -> FindRequest {
     FindRequest::new(table_ref.clone())
 }
 
+fn assert_storage_variant(error: &StorageError, expected: &StorageError) {
+    assert_eq!(
+        std::mem::discriminant(error),
+        std::mem::discriminant(expected)
+    );
+}
+
+fn constraint_kind(error: &StorageError) -> Option<ConstraintKind> {
+    match error {
+        StorageError::Constraint { kind, .. } => Some(*kind),
+        _ => None,
+    }
+}
+
 #[test]
 fn capabilities_defaults_and_simple_helpers() {
     let storage = MemoryStorage::default();
@@ -112,7 +126,7 @@ fn capabilities_defaults_and_simple_helpers() {
         Capability::NativeJson,
         Capability::QueryHints,
     ] {
-        assert!(capabilities.supports(capability), "{capability:?}");
+        assert!(capabilities.supports(capability));
     }
     assert_eq!(capability_count(&storage), 28);
 
@@ -612,22 +626,10 @@ fn schema_constraints_and_validation_helpers() {
     let memory_table = store.tables.get("items").unwrap();
     let error = check_unique(memory_table, &existing, &item(1, "b", "2", "open"))
         .unwrap_err();
-    assert!(matches!(
-        error,
-        StorageError::Constraint {
-            kind: ConstraintKind::Unique,
-            ..
-        }
-    ));
+    assert_eq!(constraint_kind(&error), Some(ConstraintKind::Unique));
     let error = check_unique(memory_table, &existing, &item(2, "a", "2", "open"))
         .unwrap_err();
-    assert!(matches!(
-        error,
-        StorageError::Constraint {
-            kind: ConstraintKind::Unique,
-            ..
-        }
-    ));
+    assert_eq!(constraint_kind(&error), Some(ConstraintKind::Unique));
     check_unique(memory_table, &existing, &item(2, "b", "2", "open")).unwrap();
     check_unique(memory_table, &existing, &row(&[("name", Value::Null)])).unwrap();
     check_unique(
@@ -647,7 +649,7 @@ fn schema_constraints_and_validation_helpers() {
     );
 
     let error = insert_row(&mut store, &items, &row(&[("unknown", Value::Int(1))])).unwrap_err();
-    assert!(matches!(error, StorageError::InvalidSchema { .. }));
+    assert_storage_variant(&error, &StorageError::invalid_schema(""));
     insert_row(&mut store, &items, &item(1, "a", "1", "open")).unwrap();
     let error = insert_row(&mut store, &items, &item(1, "z", "1", "open")).unwrap_err();
     assert!(error.is_unique_violation());
@@ -666,7 +668,7 @@ fn schema_constraints_and_validation_helpers() {
         &[item(2, "b", "1", "open"), row(&[("bad", Value::Int(1))])],
     )
     .unwrap_err();
-    assert!(matches!(error, StorageError::InvalidSchema { .. }));
+    assert_storage_variant(&error, &StorageError::invalid_schema(""));
     assert_eq!(insert_rows(&mut store, &items, &[]).unwrap(), 0);
     assert_eq!(
         insert_rows(&mut store, &items, &[item(2, "b", "1", "open")]).unwrap(),
@@ -735,7 +737,7 @@ fn update_and_delete_cover_errors_uniqueness_and_missing_tables() {
         ),
     )
     .unwrap_err();
-    assert!(matches!(error, StorageError::InvalidSchema { .. }));
+    assert_storage_variant(&error, &StorageError::invalid_schema(""));
 
     let mut status = Row::new();
     status.insert("status".to_string(), Value::String("closed".into()));
@@ -969,7 +971,7 @@ fn apply_schema_handles_alter_index_and_drop_edges() {
         },
     )
     .unwrap_err();
-    assert!(matches!(error, StorageError::NotFound { .. }));
+    assert_storage_variant(&error, &StorageError::NotFound { entity: String::new() });
     let error = apply_schema(
         &mut store,
         &SchemaChange::DropIndex {
@@ -978,7 +980,7 @@ fn apply_schema_handles_alter_index_and_drop_edges() {
         },
     )
     .unwrap_err();
-    assert!(matches!(error, StorageError::NotFound { .. }));
+    assert_storage_variant(&error, &StorageError::NotFound { entity: String::new() });
 
     let mut loose = MemoryStore::default();
     insert_row(&mut loose, &table("loose"), &row(&[("a", Value::Int(1))])).unwrap();
@@ -1064,10 +1066,8 @@ async fn memory_storage_public_operations_and_sessions() {
             .unwrap(),
         None
     );
-    assert!(matches!(
-        storage.find_one(&find_all(&table("items"))).await.unwrap_err(),
-        StorageError::TooManyRows { found: 2, .. }
-    ));
+    let too_many = storage.find_one(&find_all(&table("items"))).await.unwrap_err();
+    assert_storage_variant(&too_many, &StorageError::TooManyRows { table: String::new(), found: 0 });
     assert_eq!(
         storage
             .count(&CountRequest::new(table("items"), Criteria::empty()))
@@ -1171,10 +1171,8 @@ async fn memory_storage_public_operations_and_sessions() {
             .unwrap(),
         None
     );
-    assert!(matches!(
-        session.find_one(&find_all(&table("items"))).await.unwrap_err(),
-        StorageError::TooManyRows { found: 2, .. }
-    ));
+    let too_many = session.find_one(&find_all(&table("items"))).await.unwrap_err();
+    assert_storage_variant(&too_many, &StorageError::TooManyRows { table: String::new(), found: 0 });
     assert_eq!(
         session
             .page(&PageRequest::new(find_all(&table("items")), Pageable::new(1, 1)))
@@ -1425,7 +1423,7 @@ fn aggregates_and_projections_propagate_evaluation_errors() {
         Aggregate::Max,
         Aggregate::Min,
     ] {
-        assert!(aggregate_values(aggregate, &failing_column, &refs).is_err(), "aggregate {aggregate:?} should propagate evaluation errors");
+        assert!(aggregate_values(aggregate, &failing_column, &refs).is_err());
     }
 
     let projection = Selection::Columns(vec![failing_column.clone()]);

@@ -39,8 +39,8 @@ pub(crate) async fn prepare_insert_data(
     ctx: &DataContext,
 ) -> Result<Row, KernelError> {
     let mut data = mapping.run(None, variables, ctx).await?;
-    schema.initialize_default_values(&mut data)?;
-    schema.cast_date_or_time(&mut data)?;
+    schema.initialize_default_values(&mut data);
+    schema.cast_date_or_time(&mut data);
     schema.encrypt(&mut data, ctx).await?;
     Ok(data)
 }
@@ -54,8 +54,8 @@ pub(crate) async fn prepare_update_data(
 ) -> Result<Row, KernelError> {
     let updated = mapping.run(Some(original), variables, ctx).await?;
     let mut merged = merge_rows(original, &updated);
-    schema.initialize_default_values(&mut merged)?;
-    schema.cast_date_or_time(&mut merged)?;
+    schema.initialize_default_values(&mut merged);
+    schema.cast_date_or_time(&mut merged);
     schema.encrypt(&mut merged, ctx).await?;
     Ok(merged)
 }

@@ -196,4 +196,16 @@ mod tests {
         let data_source = deserialize_data_source(&invalid_entries).unwrap();
         assert!(data_source.params.is_empty());
     }
+    #[tokio::test]
+    async fn find_by_id_propagates_storage_errors() {
+        let storage = std::sync::Arc::new(crate::test_support::TestStorage::new());
+        storage.fail_at(Some(0));
+        let service = DataSourceService::new(storage);
+        let error = service
+            .find_by_id(&DataSourceId::new("ds"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("injected failure"));
+    }
+
 }

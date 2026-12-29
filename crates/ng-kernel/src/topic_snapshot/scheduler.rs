@@ -218,3 +218,37 @@ pub fn build_page_criteria(
         page_size,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_job_serde_and_frequency_helpers() {
+        let job = SnapshotJob {
+            scheduler_id: TopicSnapshotSchedulerId::new("s1"),
+            version: 2,
+            frequency: TopicSnapshotFrequency::Weekly,
+            hour: Some(1),
+            minute: Some(2),
+            weekday: Some("Monday".into()),
+            day: Some("1".into()),
+        };
+        let encoded = serde_json::to_value(&job).unwrap();
+        assert_eq!(encoded["frequency"], "weekly");
+        let decoded: SnapshotJob = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, job);
+        assert!(serde_json::from_value::<SnapshotJob>(serde_json::json!({
+            "schedulerId": "s1",
+            "version": "bad",
+            "frequency": "weekly"
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<SnapshotJob>(serde_json::json!({
+            "schedulerId": "s1",
+            "version": 1,
+            "frequency": "bad"
+        }))
+        .is_err());
+    }
+}

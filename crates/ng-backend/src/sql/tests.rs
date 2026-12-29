@@ -335,8 +335,8 @@ fn golden_sql_queries_match_fixture() {
     ];
     for (name, statement) in cases {
         let expected = fixture.get(name).unwrap();
-        assert_eq!(statement.sql, expected["sql"].as_str().unwrap(), "case {name}");
-        assert_eq!(serde_json::to_value(&statement.params).unwrap(), expected["params"], "case {name}");
+        assert_eq!(statement.sql, expected["sql"].as_str().unwrap());
+        assert_eq!(serde_json::to_value(&statement.params).unwrap(), expected["params"]);
     }
 }
 
@@ -569,7 +569,7 @@ fn criteria_renders_operators_joints_and_literals() {
             }),
         ));
         let sql = pg.render_find(&request).unwrap().sql;
-        assert!(sql.contains("\"name\""), "op {op:?}");
+        assert!(sql.contains("\"name\""));
     }
 
     let request = FindRequest::new(table.clone()).criteria(Criteria::single(Condition::Expr(
@@ -626,7 +626,7 @@ fn criteria_in_and_like_handle_every_literal_shape() {
                 }),
             ));
             let statement = pg.render_find(&request).unwrap();
-            assert_eq!(statement.params.len(), expected_params, "literal {literal:?}");
+            assert_eq!(statement.params.len(), expected_params);
             if empty_values {
                 let expected = if op == CriteriaOp::In {
                     "(1 = 0)"
@@ -713,7 +713,7 @@ fn criteria_comparison_and_error_cases() {
             }),
         ));
         let sql = pg.render_find(&request).unwrap().sql;
-        assert!(sql.contains(&format!("(\"n\" {operator} $1)")), "{sql}");
+        assert!(sql.contains(&format!("(\"n\" {operator} $1)")));
     }
 
     let eq_null = FindRequest::new(table.clone()).criteria(Criteria::single(Condition::Expr(
@@ -821,7 +821,7 @@ fn computed_functions_render_all_operations() {
                 }),
             ));
             let sql = dialect.render_find(&request).unwrap().sql;
-            assert!(sql.contains(expected), "op {op:?}: {sql}");
+            assert!(sql.contains(expected));
         }
     }
 
@@ -843,8 +843,8 @@ fn computed_functions_render_all_operations() {
                 right: Some(Literal::Value(Value::Int(1))),
             }),
         ));
-        assert!(pg.render_find(&request).is_err(), "pg op {op:?}");
-        assert!(mysql.render_find(&request).is_err(), "mysql op {op:?}");
+        assert!(pg.render_find(&request).is_err());
+        assert!(mysql.render_find(&request).is_err());
     }
     let one_arg = FindRequest::new(table.clone()).criteria(Criteria::single(Condition::Expr(
         Expr {
@@ -978,9 +978,9 @@ fn aggregates_aliases_and_projection_validation() {
             SelectColumn::aggregated(Literal::column("v"), aggregate, "n"),
         ]));
         let sql = pg.render_find(&request).unwrap().sql;
-        assert!(sql.contains(pg_expected), "{sql}");
+        assert!(sql.contains(pg_expected));
         let sql = mysql.render_find(&request).unwrap().sql;
-        assert!(sql.contains(mysql_expected), "{sql}");
+        assert!(sql.contains(mysql_expected));
     }
 
     let request = FindRequest::new(table.clone()).columns(Selection::Columns(vec![
@@ -1192,8 +1192,8 @@ fn schema_create_table_covers_column_and_factor_types() {
         .unwrap()[0]
         .sql;
     for (name, _, pg_type, mysql_type) in column_types {
-        assert!(pg_sql.contains(&format!("\"{name}\" {pg_type}")), "{name}: {pg_sql}");
-        assert!(mysql_sql.contains(&format!("`{name}` {mysql_type}")), "{name}: {mysql_sql}");
+        assert!(pg_sql.contains(&format!("\"{name}\" {pg_type}")));
+        assert!(mysql_sql.contains(&format!("`{name}` {mysql_type}")));
     }
 }
 
@@ -1275,8 +1275,8 @@ fn schema_create_table_covers_every_factor_type_and_precision() {
             .render_schema(&SchemaChange::create_table(spec))
             .unwrap()[0]
             .sql;
-        assert!(pg_sql.contains(&format!("\"f{index}\" {pg_type}")), "{factor_type:?}: {pg_sql}");
-        assert!(mysql_sql.contains(&format!("`f{index}` {mysql_type}")), "{factor_type:?}: {mysql_sql}");
+        assert!(pg_sql.contains(&format!("\"f{index}\" {pg_type}")));
+        assert!(mysql_sql.contains(&format!("`f{index}` {mysql_type}")));
     }
 
     let precision_spec = TableSpec::new(
@@ -1355,7 +1355,7 @@ fn schema_defaults_cover_all_literals_and_nullability() {
         "\"c9\" TEXT DEFAULT '{\"k\":\"v\"}'::json",
         "\"c10\" TEXT DEFAULT '[1,null]'::json",
     ] {
-        assert!(pg_sql.contains(expected), "missing {expected}: {pg_sql}");
+        assert!(pg_sql.contains(expected));
     }
 
     let mysql_sql = &mysql
@@ -1375,7 +1375,7 @@ fn schema_defaults_cover_all_literals_and_nullability() {
         "`c9` TEXT DEFAULT '{\"k\":\"v\"}'",
         "`c10` TEXT DEFAULT '[1,null]'",
     ] {
-        assert!(mysql_sql.contains(expected), "missing {expected}: {mysql_sql}");
+        assert!(mysql_sql.contains(expected));
     }
 
     let not_null = TableSpec::new(
@@ -1740,7 +1740,7 @@ fn postgres_parses_all_column_type_names() {
         ("uuid", ColumnType::Text),
     ];
     for (name, expected) in cases {
-        assert_eq!(describe_type(&pg, name), expected, "{name}");
+        assert_eq!(describe_type(&pg, name), expected);
     }
 }
 
@@ -1784,7 +1784,7 @@ fn mysql_parses_all_column_type_names() {
         ("geometry", ColumnType::Text),
     ];
     for (name, expected) in cases {
-        assert_eq!(describe_type(&mysql, name), expected, "{name}");
+        assert_eq!(describe_type(&mysql, name), expected);
     }
 }
 
@@ -1822,7 +1822,7 @@ fn dialect_capabilities_lists_match_backend_features() {
         Capability::BatchInsert,
         Capability::NativeJson,
     ] {
-        assert!(pg.supports(capability), "postgres missing {capability:?}");
+        assert!(pg.supports(capability));
     }
     assert!(!pg.supports(Capability::QueryHints));
 
@@ -1837,7 +1837,7 @@ fn dialect_capabilities_lists_match_backend_features() {
         Capability::CriteriaLike,
         Capability::AggregateMin,
     ] {
-        assert!(mysql.supports(capability), "mysql missing {capability:?}");
+        assert!(mysql.supports(capability));
     }
 }
 
@@ -2056,7 +2056,7 @@ fn capability_gating_reports_unsupported_for_every_feature() {
     ] {
         let dialect = capability_limited("mysql", remove);
         let error = dialect.render_find(&request).unwrap_err();
-        assert_eq!(error, StorageError::unsupported(BackendKind::MySql, capability), "remove {remove:?}");
+        assert_eq!(error, StorageError::unsupported(BackendKind::MySql, capability));
     }
 
     for (aggregate, capability) in [
@@ -2652,8 +2652,8 @@ fn computed_functions_report_missing_arguments_for_every_operation() {
                 right: Some(Literal::Value(Value::Int(1))),
             }),
         ));
-        assert!(pg.render_find(&request).is_err(), "pg missing arg0 {op:?}");
-        assert!(mysql.render_find(&request).is_err(), "mysql missing arg0 {op:?}");
+        assert!(pg.render_find(&request).is_err());
+        assert!(mysql.render_find(&request).is_err());
     }
     let two_arg_ops = [
         ComputedOp::Modulus,
@@ -2672,9 +2672,9 @@ fn computed_functions_report_missing_arguments_for_every_operation() {
             }),
         ));
         let pg_error = pg.render_find(&request).unwrap_err();
-        assert!(pg_error.to_string().contains("computed expression misses argument 1"), "pg missing arg1 {op:?}: {pg_error}");
+        assert!(pg_error.to_string().contains("computed expression misses argument 1"));
         let mysql_error = mysql.render_find(&request).unwrap_err();
-        assert!(mysql_error.to_string().contains("computed expression misses argument 1"), "mysql missing arg1 {op:?}: {mysql_error}");
+        assert!(mysql_error.to_string().contains("computed expression misses argument 1"));
     }
 }
 
@@ -2979,7 +2979,7 @@ fn restricted_dialect_covers_every_renderer_branch() {
             )))
             .unwrap();
         let rendered = format!("{} {:?}", statement.sql, statement.params);
-        assert!(rendered.contains(expected), "{rendered}");
+        assert!(rendered.contains(expected));
     }
     for (args, should_error) in [
         (vec![Literal::List(Vec::new()), Literal::Value(Value::String("Y".into()))], true),

@@ -380,6 +380,43 @@ impl StorageFactory for MySqlStorageFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn constraint_kind(error: &StorageError) -> Option<ConstraintKind> {
+        if let StorageError::Constraint { kind, .. } = error {
+            Some(*kind)
+        } else {
+            None
+        }
+    }
+
+    fn backend_state(error: &StorageError) -> Option<(BackendKind, bool, bool)> {
+        if let StorageError::Backend { backend, code, retryable, .. } = error {
+            Some((backend.clone(), code.is_some(), *retryable))
+        } else {
+            None
+        }
+    }
+
+    fn connection_state(error: &StorageError) -> Option<(BackendKind, bool)> {
+        if let StorageError::Connection { backend, retryable, .. } = error {
+            Some((backend.clone(), *retryable))
+        } else {
+            None
+        }
+    }
+
+    fn is_transaction(error: &StorageError) -> bool {
+        matches!(error, StorageError::Transaction { .. })
+    }
+
+    #[test]
+    fn helper_negative_branches() {
+        let other = StorageError::invalid_criteria("x");
+        assert_eq!(constraint_kind(&other), None);
+        assert_eq!(backend_state(&other), None);
+        assert_eq!(connection_state(&other), None);
+        assert!(!is_transaction(&other));
+    }
     use mysql_async::{DriverError, IoError, ServerError, UrlError};
     use ng_storage::{ConstraintKind, StorageConfig, StorageError, StorageFactory};
 
@@ -495,10 +532,10 @@ mod tests {
         let mut object = IndexMap::new();
         object.insert("k".to_string(), Value::Int(1));
 
-        assert!(matches!(to_mysql_value(Value::Null), MyValue::NULL));
-        assert!(matches!(to_mysql_value(Value::Bool(true)), MyValue::Int(1)));
-        assert!(matches!(to_mysql_value(Value::Bool(false)), MyValue::Int(0)));
-        assert!(matches!(to_mysql_value(Value::Int(-5)), MyValue::Int(-5)));
+        assert_eq!(to_mysql_value(Value::Null), MyValue::NULL);
+        assert_eq!(to_mysql_value(Value::Bool(true)), MyValue::Int(1));
+        assert_eq!(to_mysql_value(Value::Bool(false)), MyValue::Int(0));
+        assert_eq!(to_mysql_value(Value::Int(-5)), MyValue::Int(-5));
         assert_eq!(
             to_mysql_value(Value::Decimal(BigDecimal::from_str("1.5").unwrap())),
             MyValue::Bytes(b"1.5".to_vec())
@@ -657,13 +694,7 @@ mod tests {
         MySqlExecutor::new(&url_config(&mysql_url())).unwrap();
 
         let invalid = MySqlExecutor::new(&url_config("not a mysql url")).err().expect("invalid url must fail");
-        assert!(matches!(
-            invalid,
-            StorageError::Backend {
-                backend: BackendKind::MySql,
-                ..
-            }
-        ));
+        assert_eq!(backend_state(&invalid), Some((BackendKind::MySql, false, false)));
         assert!(invalid.to_string().contains("invalid mysql url"));
 
         let missing_database = MySqlExecutor::new(&url_config("   ")).err().expect("missing database must fail");
@@ -720,14 +751,14 @@ mod tests {
             .execute(SqlStatement::script("SELECT 1"))
             .await
             .unwrap_err();
-        assert!(matches!(error, StorageError::Connection { .. }));
+        assert_eq!(connection_state(&error).map(|(b, _)| b), Some(BackendKind::MySql));
         let error = executor
             .execute_many(vec![SqlStatement::script("SELECT 1")])
             .await
             .unwrap_err();
-        assert!(matches!(error, StorageError::Connection { .. }));
+        assert_eq!(connection_state(&error).map(|(b, _)| b), Some(BackendKind::MySql));
         let error = executor.begin().await.err().expect("begin must fail");
-        assert!(matches!(error, StorageError::Connection { .. }));
+        assert_eq!(connection_state(&error).map(|(b, _)| b), Some(BackendKind::MySql));
     }
 
     #[tokio::test]
@@ -818,7 +849,7 @@ mod tests {
         for column in [
             "flag", "small_", "int_", "amount", "name", "body", "d", "t", "dt", "data_",
         ] {
-            assert_eq!(null_row.get(column), Some(&Value::Null), "column {column}");
+            assert_eq!(null_row.get(column), Some(&Value::Null));
         }
 
         let count = executor
@@ -887,65 +918,33 @@ mod tests {
             )))
             .await
             .unwrap_err();
-        assert!(matches!(
-            duplicate,
-            StorageError::Constraint {
-                kind: ConstraintKind::Unique,
-                ..
-            }
-        ));
+        assert_eq!(constraint_kind(&duplicate), Some(ConstraintKind::Unique));
         let foreign_key = executor
             .execute(SqlStatement::script(format!(
                 r#"INSERT INTO `{child}` (id_, parent_id_) VALUES (1, 99)"#
             )))
             .await
             .unwrap_err();
-        assert!(matches!(
-            foreign_key,
-            StorageError::Constraint {
-                kind: ConstraintKind::ForeignKey,
-                ..
-            }
-        ));
+        assert_eq!(constraint_kind(&foreign_key), Some(ConstraintKind::ForeignKey));
         let not_null = executor
             .execute(SqlStatement::script(format!(
                 r#"INSERT INTO `{parent}` (id_, v) VALUES (2, NULL)"#
             )))
             .await
             .unwrap_err();
-        assert!(matches!(
-            not_null,
-            StorageError::Constraint {
-                kind: ConstraintKind::NotNull,
-                ..
-            }
-        ));
+        assert_eq!(constraint_kind(&not_null), Some(ConstraintKind::NotNull));
         let check = executor
             .execute(SqlStatement::script(format!(
                 r#"INSERT INTO `{parent}` (id_, v) VALUES (3, -1)"#
             )))
             .await
             .unwrap_err();
-        assert!(matches!(
-            check,
-            StorageError::Constraint {
-                kind: ConstraintKind::Check,
-                ..
-            }
-        ));
+        assert_eq!(constraint_kind(&check), Some(ConstraintKind::Check));
         let syntax = executor
             .execute(SqlStatement::script("SELEC 1"))
             .await
             .unwrap_err();
-        assert!(matches!(
-            syntax,
-            StorageError::Backend {
-                backend: BackendKind::MySql,
-                code: Some(_),
-                retryable: false,
-                ..
-            }
-        ));
+        assert_eq!(backend_state(&syntax), Some((BackendKind::MySql, true, false)));
         executor
             .execute(SqlStatement::script(format!(r#"DROP TABLE `{child}`"#)))
             .await
@@ -1027,22 +1026,22 @@ mod tests {
             .execute(SqlStatement::script("SELECT 1"))
             .await
             .unwrap_err();
-        assert!(matches!(error, StorageError::Transaction { .. }));
+        assert!(is_transaction(&error));
         let error = session
             .execute_many(vec![SqlStatement::script("SELECT 1")])
             .await
             .unwrap_err();
-        assert!(matches!(error, StorageError::Transaction { .. }));
+        assert!(is_transaction(&error));
         let error = session.commit().await.unwrap_err();
-        assert!(matches!(error, StorageError::Transaction { .. }));
+        assert!(is_transaction(&error));
         let error = session.rollback().await.unwrap_err();
-        assert!(matches!(error, StorageError::Transaction { .. }));
+        assert!(is_transaction(&error));
         drop(session);
 
         let mut session = executor.begin().await.unwrap();
         session.rollback().await.unwrap();
         let error = session.commit().await.expect_err("commit must fail");
-        assert!(matches!(error, StorageError::Transaction { .. }));
+        assert!(is_transaction(&error));
         drop(session);
 
         let count = executor
@@ -1076,15 +1075,7 @@ mod tests {
             .fetch(SqlStatement::script("SELECT * FROM missing_table_for_error"))
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            StorageError::Backend {
-                backend: BackendKind::MySql,
-                code: Some(_),
-                retryable: false,
-                ..
-            }
-        ));
+        assert_eq!(backend_state(&error), Some((BackendKind::MySql, true, false)));
 
         let procedure = unique_name("ng_mysql_proc");
         let mut conn = mysql_async::Conn::from_url(mysql_url()).await.unwrap();
@@ -1097,13 +1088,7 @@ mod tests {
             .execute(SqlStatement::script(format!("CALL `{procedure}`()")))
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            StorageError::Backend {
-                backend: BackendKind::MySql,
-                ..
-            }
-        ));
+        assert_eq!(backend_state(&error).map(|(b, _, _)| b), Some(BackendKind::MySql));
         conn.query_drop(format!("DROP PROCEDURE `{procedure}`"))
             .await
             .unwrap();
@@ -1114,13 +1099,7 @@ mod tests {
             ])
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            StorageError::Backend {
-                backend: BackendKind::MySql,
-                ..
-            }
-        ));
+        assert_eq!(backend_state(&error).map(|(b, _, _)| b), Some(BackendKind::MySql));
         conn.disconnect().await.unwrap();
     }
 }

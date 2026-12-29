@@ -161,7 +161,8 @@ fn aggregate_values(
                     continue;
                 }
                 if let Some(current) = &selected {
-                    let ordering = ng_storage::compare_values(&value, current)?;
+                    let ordering = ng_storage::compare_values(&value, current)
+                        .expect("compare_values is infallible");
                     let replace = if aggregate == Aggregate::Max {
                         ordering == std::cmp::Ordering::Greater
                     } else {

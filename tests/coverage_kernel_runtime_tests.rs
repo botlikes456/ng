@@ -2124,7 +2124,7 @@ async fn snapshot_serialization_roundtrips_and_invalid_values() {
         last_modified_by: Some("u-1".into()),
         version: 2,
     };
-    let row = serialize_scheduler(&scheduler).unwrap();
+    let row = serialize_scheduler(&scheduler);
     let decoded = deserialize_scheduler(&row).unwrap();
     assert_eq!(decoded, scheduler);
 
@@ -2140,7 +2140,7 @@ async fn snapshot_serialization_roundtrips_and_invalid_values() {
     empty_scheduler.created_by = None;
     empty_scheduler.last_modified_at = None;
     empty_scheduler.last_modified_by = None;
-    let row = serialize_scheduler(&empty_scheduler).unwrap();
+    let row = serialize_scheduler(&empty_scheduler);
     assert_eq!(deserialize_scheduler(&row).unwrap(), empty_scheduler);
 
     let defaults = deserialize_scheduler(&Row::new()).unwrap();
@@ -2166,7 +2166,7 @@ async fn snapshot_serialization_roundtrips_and_invalid_values() {
         user_id: Some(UserId::new("u-1")),
         created_at: Some(now),
     };
-    let row = serialize_job_lock(&lock).unwrap();
+    let row = serialize_job_lock(&lock);
     assert_eq!(deserialize_job_lock(&row).unwrap(), lock);
     let mut date_variants = row.clone();
     date_variants.insert("process_date".into(), Value::DateTime(now));
@@ -2535,7 +2535,7 @@ async fn snapshot_scheduler_runtime_jobs_and_scan_error() {
 
     // Enabled scheduler with a blank topic id is skipped during scan.
     let table = TableRef::new("topic_snapshot_schedulers");
-    let blank_topic_row = serialize_scheduler(&blank_topic).unwrap();
+    let blank_topic_row = serialize_scheduler(&blank_topic);
     harness
         .metadata
         .insert(&table, &blank_topic_row)
@@ -2544,7 +2544,7 @@ async fn snapshot_scheduler_runtime_jobs_and_scan_error() {
     assert!(runtime.scan().await.unwrap().is_empty());
 
     // Enabled scheduler with a blank scheduler id fails the whole scan.
-    let blank_id_row = serialize_scheduler(&blank_id).unwrap();
+    let blank_id_row = serialize_scheduler(&blank_id);
     harness
         .metadata
         .insert(&table, &blank_id_row)

@@ -53,27 +53,34 @@ impl EncryptionService {
         register("MD5", Arc::new(Md5Encryptor));
         register("SHA256", Arc::new(Sha256Encryptor));
         register("MASK-MAIL", Arc::new(MailMasker));
-        if let Ok(masker) = CenterMasker::new(3) {
-            register("MASK-CENTER-3", Arc::new(masker));
-        }
-        if let Ok(masker) = CenterMasker::new(5) {
-            register("MASK-CENTER-5", Arc::new(masker));
-        }
-        if let Ok(masker) = LastMasker::new(3) {
-            register("MASK-LAST-3", Arc::new(masker));
-        }
-        if let Ok(masker) = LastMasker::new(6) {
-            register("MASK-LAST-6", Arc::new(masker));
-        }
-        if let Ok(masker) = DateMasker::new(true, true) {
-            register("MASK-MONTH-DAY", Arc::new(masker));
-        }
-        if let Ok(masker) = DateMasker::new(true, false) {
-            register("MASK-MONTH", Arc::new(masker));
-        }
-        if let Ok(masker) = DateMasker::new(false, true) {
-            register("MASK-DAY", Arc::new(masker));
-        }
+        register(
+            "MASK-CENTER-3",
+            Arc::new(CenterMasker::new(3).expect("constant mask size is valid")),
+        );
+        register(
+            "MASK-CENTER-5",
+            Arc::new(CenterMasker::new(5).expect("constant mask size is valid")),
+        );
+        register(
+            "MASK-LAST-3",
+            Arc::new(LastMasker::new(3).expect("constant mask size is valid")),
+        );
+        register(
+            "MASK-LAST-6",
+            Arc::new(LastMasker::new(6).expect("constant mask size is valid")),
+        );
+        register(
+            "MASK-MONTH-DAY",
+            Arc::new(DateMasker::new(true, true).expect("constant masker is valid")),
+        );
+        register(
+            "MASK-MONTH",
+            Arc::new(DateMasker::new(true, false).expect("constant masker is valid")),
+        );
+        register(
+            "MASK-DAY",
+            Arc::new(DateMasker::new(false, true).expect("constant masker is valid")),
+        );
         Self {
             key_store,
             encryptors,
@@ -495,4 +502,30 @@ mod tests {
             value
         );
     }
+    #[tokio::test]
+    async fn resolve_methods_and_value_helpers_propagate_resolve_errors() {
+        let service = EncryptionService::with_keys(None, "short", "short");
+        let principal = Principal::new("t1");
+        assert!(service
+            .resolve_methods([FactorEncryptMethod::Aes256Pkcs5Padding], &principal)
+            .await
+            .is_err());
+        assert!(service
+            .encrypt_value(
+                FactorEncryptMethod::Aes256Pkcs5Padding,
+                &Value::String("x".into()),
+                &principal
+            )
+            .await
+            .is_err());
+        assert!(service
+            .decrypt_value(
+                FactorEncryptMethod::Aes256Pkcs5Padding,
+                &Value::String("x".into()),
+                &principal
+            )
+            .await
+            .is_err());
+    }
+
 }

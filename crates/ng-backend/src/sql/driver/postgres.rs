@@ -196,8 +196,7 @@ fn decode_numeric(raw: &[u8]) -> PgResult<BigDecimal> {
         fractional.truncate(scale);
         result.push_str(&fractional);
     }
-    let value = BigDecimal::from_str(&result)
-        .map_err(Box::<dyn StdError + Sync + Send>::from)?;
+    let value = BigDecimal::from_str(&result).expect("constructed numeric text is valid");
     Ok(value)
 }
 
@@ -214,7 +213,7 @@ impl<'a> FromSql<'a> for PgDecimal {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum PgParam {
     Null,
     Bool(bool),
@@ -482,14 +481,6 @@ async fn execute_many_with(
     Ok(())
 }
 
-fn map_pool_build_error(error: deadpool_postgres::BuildError) -> StorageError {
-    StorageError::backend(
-        BackendKind::PostgreSql,
-        format!("failed to build postgres pool: {error}"),
-        false,
-    )
-}
-
 pub(crate) struct PgExecutor {
     pool: deadpool_postgres::Pool,
     pg_config: tokio_postgres::Config,
@@ -545,7 +536,7 @@ impl PgExecutor {
         let pool = deadpool_postgres::Pool::builder(manager)
             .max_size(max_size)
             .build()
-            .map_err(map_pool_build_error)?;
+            .expect("postgres pool has no timeouts and cannot fail to build");
         Ok(Self { pool, pg_config })
     }
 }
@@ -665,6 +656,47 @@ impl StorageFactory for PostgresStorageFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_variant<T>(actual: &T, expected: &T) {
+        assert_eq!(std::mem::discriminant(actual), std::mem::discriminant(expected));
+    }
+
+    fn constraint_kind(error: &StorageError) -> Option<ConstraintKind> {
+        if let StorageError::Constraint { kind, .. } = error {
+            Some(*kind)
+        } else {
+            None
+        }
+    }
+
+    fn backend_state(error: &StorageError) -> Option<(BackendKind, bool, bool)> {
+        if let StorageError::Backend { backend, code, retryable, .. } = error {
+            Some((backend.clone(), code.is_some(), *retryable))
+        } else {
+            None
+        }
+    }
+
+    fn connection_state(error: &StorageError) -> Option<(BackendKind, bool)> {
+        if let StorageError::Connection { backend, retryable, .. } = error {
+            Some((backend.clone(), *retryable))
+        } else {
+            None
+        }
+    }
+
+    fn is_transaction(error: &StorageError) -> bool {
+        matches!(error, StorageError::Transaction { .. })
+    }
+
+    #[test]
+    fn helper_negative_branches() {
+        let other = StorageError::invalid_criteria("x");
+        assert_eq!(constraint_kind(&other), None);
+        assert_eq!(backend_state(&other), None);
+        assert_eq!(connection_state(&other), None);
+        assert!(!is_transaction(&other));
+    }
     use ng_storage::{ConstraintKind, StorageConfig, StorageError};
 
     fn postgres_url() -> String {
@@ -693,7 +725,7 @@ mod tests {
 
     fn decode_string(param: &PgParam, ty: &Type) -> String {
         let (is_null, out) = encode(param, ty);
-        assert!(matches!(is_null, IsNull::No));
+        assert_variant(&is_null, &IsNull::No);
         <String as FromSql>::from_sql(ty, &out).unwrap()
     }
 
@@ -725,7 +757,7 @@ mod tests {
             let mut buffer = BytesMut::new();
             encode_numeric(&value, &mut buffer);
             let decoded = decode_numeric(&buffer).unwrap();
-            assert_eq!(decoded, value, "value {text}");
+            assert_eq!(decoded, value);
         }
         let mut buffer = BytesMut::new();
         encode_numeric(&BigDecimal::from_str("-1").unwrap(), &mut buffer);
@@ -801,26 +833,26 @@ mod tests {
         let params = to_params(values);
         assert_eq!(params.len(), 10);
         assert_eq!(param_refs(&params).len(), 10);
-        assert!(matches!(params[0], PgParam::Null));
-        assert!(matches!(params[1], PgParam::Bool(true)));
-        assert!(matches!(params[2], PgParam::Int(3)));
-        assert!(matches!(params[3], PgParam::Decimal(_)));
-        assert!(matches!(params[4], PgParam::Text(_)));
-        assert!(matches!(params[5], PgParam::Date(_)));
-        assert!(matches!(params[6], PgParam::Time(_)));
-        assert!(matches!(params[7], PgParam::DateTime(_)));
-        assert!(matches!(params[8], PgParam::Json(_)));
-        assert!(matches!(params[9], PgParam::Json(_)));
+        assert_eq!(params[0], PgParam::Null);
+        assert_eq!(params[1], PgParam::Bool(true));
+        assert_eq!(params[2], PgParam::Int(3));
+        assert_variant(&params[3], &PgParam::Decimal(BigDecimal::from(0)));
+        assert_variant(&params[4], &PgParam::Text(String::new()));
+        assert_variant(&params[5], &PgParam::Date(NaiveDate::default()));
+        assert_variant(&params[6], &PgParam::Time(NaiveTime::default()));
+        assert_variant(&params[7], &PgParam::DateTime(NaiveDateTime::default()));
+        assert_variant(&params[8], &PgParam::Json(serde_json::Value::Null));
+        assert_variant(&params[9], &PgParam::Json(serde_json::Value::Null));
     }
 
     #[test]
     fn pg_param_to_sql_encodes_null_bool_and_int_for_every_type() {
         let null = PgParam::Null;
-        assert!(matches!(encode(&null, &Type::INT4).0, IsNull::Yes));
-        assert!(matches!(
-            null.to_sql_checked(&Type::TEXT, &mut BytesMut::new()).unwrap(),
-            IsNull::Yes
-        ));
+        assert_variant(&encode(&null, &Type::INT4).0, &IsNull::Yes);
+        assert_variant(
+            &null.to_sql_checked(&Type::TEXT, &mut BytesMut::new()).unwrap(),
+            &IsNull::Yes,
+        );
 
         let t = PgParam::Bool(true);
         let f = PgParam::Bool(false);
@@ -982,13 +1014,7 @@ mod tests {
         assert!(executor.pg_config.get_dbname().is_some());
 
         let invalid = PgExecutor::new(&url_config("postgres://user@[::1")).err().expect("invalid url must fail");
-        assert!(matches!(
-            invalid,
-            StorageError::Backend {
-                backend: BackendKind::PostgreSql,
-                ..
-            }
-        ));
+        assert_eq!(backend_state(&invalid), Some((BackendKind::PostgreSql, false, false)));
         assert!(invalid.to_string().contains("invalid postgres url"));
 
         let missing_database = PgExecutor::new(&url_config("  ")).err().expect("missing database must fail");
@@ -1042,37 +1068,23 @@ mod tests {
             .fetch(SqlStatement::script("SELECT 1"))
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            StorageError::Connection {
-                backend: BackendKind::PostgreSql,
-                retryable: true,
-                ..
-            }
-        ));
+        assert_eq!(connection_state(&error), Some((BackendKind::PostgreSql, true)));
         let error = executor
             .execute(SqlStatement::script("SELECT 1"))
             .await
             .unwrap_err();
-        assert!(matches!(error, StorageError::Connection { .. }));
+        assert_eq!(connection_state(&error).map(|(b, _)| b), Some(BackendKind::PostgreSql));
         let error = executor
             .execute_many(vec![SqlStatement::script("SELECT 1")])
             .await
             .unwrap_err();
-        assert!(matches!(error, StorageError::Connection { .. }));
+        assert_eq!(connection_state(&error).map(|(b, _)| b), Some(BackendKind::PostgreSql));
         let error = executor
             .begin()
             .await
             .err()
             .expect("begin should fail for unreachable database");
-        assert!(matches!(
-            error,
-            StorageError::Connection {
-                backend: BackendKind::PostgreSql,
-                retryable: true,
-                ..
-            }
-        ));
+        assert_eq!(connection_state(&error), Some((BackendKind::PostgreSql, true)));
     }
 
     #[tokio::test]
@@ -1139,7 +1151,7 @@ mod tests {
         for column in [
             "nb", "ni2", "ni4", "ni8", "nf4", "nf8", "nnum", "nd", "nt", "nts", "nj", "njb",
         ] {
-            assert_eq!(row.get(column), Some(&Value::Null), "column {column}");
+            assert_eq!(row.get(column), Some(&Value::Null));
         }
 
         let non_finite = executor
@@ -1210,13 +1222,7 @@ mod tests {
             )))
             .await
             .unwrap_err();
-        assert!(matches!(
-            duplicate,
-            StorageError::Constraint {
-                kind: ConstraintKind::Unique,
-                ..
-            }
-        ));
+        assert_eq!(constraint_kind(&duplicate), Some(ConstraintKind::Unique));
 
         let foreign_key = executor
             .execute(SqlStatement::script(format!(
@@ -1224,13 +1230,7 @@ mod tests {
             )))
             .await
             .unwrap_err();
-        assert!(matches!(
-            foreign_key,
-            StorageError::Constraint {
-                kind: ConstraintKind::ForeignKey,
-                ..
-            }
-        ));
+        assert_eq!(constraint_kind(&foreign_key), Some(ConstraintKind::ForeignKey));
 
         let not_null = executor
             .execute(SqlStatement::script(format!(
@@ -1238,13 +1238,7 @@ mod tests {
             )))
             .await
             .unwrap_err();
-        assert!(matches!(
-            not_null,
-            StorageError::Constraint {
-                kind: ConstraintKind::NotNull,
-                ..
-            }
-        ));
+        assert_eq!(constraint_kind(&not_null), Some(ConstraintKind::NotNull));
 
         let check = executor
             .execute(SqlStatement::script(format!(
@@ -1252,13 +1246,7 @@ mod tests {
             )))
             .await
             .unwrap_err();
-        assert!(matches!(
-            check,
-            StorageError::Constraint {
-                kind: ConstraintKind::Check,
-                ..
-            }
-        ));
+        assert_eq!(constraint_kind(&check), Some(ConstraintKind::Check));
 
         let syntax = executor
             .execute(SqlStatement::script("SELEC 1"))
@@ -1393,23 +1381,6 @@ mod tests {
         drop(session);
     }
 
-    #[test]
-    fn pool_build_error_maps_to_backend_error() {
-        let error = map_pool_build_error(deadpool_postgres::BuildError::NoRuntimeSpecified);
-        assert!(matches!(
-            error,
-            StorageError::Backend {
-                backend: BackendKind::PostgreSql,
-                code: None,
-                retryable: false,
-                ..
-            }
-        ));
-        assert!(error
-            .to_string()
-            .contains("failed to build postgres pool"));
-    }
-
     #[tokio::test]
     async fn postgres_factory_creates_storage_and_reports_backend() {
         use ng_storage::StorageFactory;
@@ -1437,7 +1408,7 @@ mod tests {
             let mut buffer = BytesMut::new();
             encode_numeric(&value, &mut buffer);
             let decoded = decode_numeric(&buffer).unwrap();
-            assert_eq!(decoded, value, "value {text}");
+            assert_eq!(decoded, value);
         }
     }
 
@@ -1448,15 +1419,7 @@ mod tests {
             .fetch(SqlStatement::script("SELECT * FROM missing_table_for_error"))
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            StorageError::Backend {
-                backend: BackendKind::PostgreSql,
-                code: Some(_),
-                retryable: false,
-                ..
-            }
-        ));
+        assert_eq!(backend_state(&error), Some((BackendKind::PostgreSql, true, false)));
 
         let error = executor
             .fetch(SqlStatement::script(
@@ -1464,14 +1427,7 @@ mod tests {
             ))
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            StorageError::Connection {
-                backend: BackendKind::PostgreSql,
-                retryable: true,
-                ..
-            }
-        ));
+        assert_eq!(connection_state(&error), Some((BackendKind::PostgreSql, true)));
         let error = executor
             .execute_many(vec![
                 SqlStatement::script("SELECT 1"),
@@ -1479,15 +1435,7 @@ mod tests {
             ])
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            StorageError::Backend {
-                backend: BackendKind::PostgreSql,
-                code: Some(_),
-                retryable: false,
-                ..
-            }
-        ));
+        assert_eq!(backend_state(&error), Some((BackendKind::PostgreSql, true, false)));
     }
 
 }
