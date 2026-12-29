@@ -1,6 +1,25 @@
+use std::error::Error;
+use std::fmt::{Display, Formatter};
+
 use serde::{Deserialize, Serialize};
 
-use crate::error::StorageError;
+/// Validation error for [`Pageable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageableError {
+    InvalidPageNumber,
+    InvalidPageSize,
+}
+
+impl Display for PageableError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPageNumber => f.write_str("page number must be greater than zero"),
+            Self::InvalidPageSize => f.write_str("page size must be greater than zero"),
+        }
+    }
+}
+
+impl Error for PageableError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,16 +45,12 @@ impl Pageable {
         }
     }
 
-    pub fn validate(&self) -> Result<(), StorageError> {
+    pub fn validate(&self) -> Result<(), PageableError> {
         if self.page_number == 0 {
-            return Err(StorageError::invalid_criteria(
-                "page number must be greater than zero",
-            ));
+            return Err(PageableError::InvalidPageNumber);
         }
         if self.page_size == 0 {
-            return Err(StorageError::invalid_criteria(
-                "page size must be greater than zero",
-            ));
+            return Err(PageableError::InvalidPageSize);
         }
         Ok(())
     }
@@ -58,7 +73,6 @@ pub fn page_offset(page_size: u64, page_number: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::StorageError;
     use serde_json::json;
 
     #[test]
@@ -70,16 +84,12 @@ mod tests {
         let bad_number = Pageable::new(0, 10);
         assert_eq!(
             bad_number.validate().unwrap_err(),
-            StorageError::InvalidCriteria {
-                message: "page number must be greater than zero".to_string()
-            }
+            PageableError::InvalidPageNumber
         );
         let bad_size = Pageable::new(1, 0);
         assert_eq!(
             bad_size.validate().unwrap_err(),
-            StorageError::InvalidCriteria {
-                message: "page size must be greater than zero".to_string()
-            }
+            PageableError::InvalidPageSize
         );
         assert!(Pageable::new(2, 25).validate().is_ok());
 
@@ -87,6 +97,19 @@ mod tests {
         assert_eq!(encoded, json!({"pageNumber": 1, "pageSize": 10}));
         let decoded: Pageable = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, default_pageable);
+    }
+
+    #[test]
+    fn pageable_error_messages() {
+        let number_error: &dyn Error = &PageableError::InvalidPageNumber;
+        assert_eq!(
+            number_error.to_string(),
+            "page number must be greater than zero"
+        );
+        assert_eq!(
+            PageableError::InvalidPageSize.to_string(),
+            "page size must be greater than zero"
+        );
     }
 
     #[test]

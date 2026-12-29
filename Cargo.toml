@@ -5,6 +5,7 @@ members = [
     "crates/ng-kernel",
     "crates/ng-model",
     "crates/ng-storage",
+    "crates/ng-utilities",
 ]
 default-members = [
     ".",
@@ -13,6 +14,7 @@ default-members = [
     "crates/ng-kernel",
     "crates/ng-model",
     "crates/ng-storage",
+    "crates/ng-utilities",
 ]
 resolver = "3"
 
@@ -69,6 +71,7 @@ ng-data-kernel = { path = "crates/ng-data-kernel" }
 ng-kernel = { path = "crates/ng-kernel" }
 ng-model = { path = "crates/ng-model" }
 ng-storage = { path = "crates/ng-storage" }
+ng-utilities = { path = "crates/ng-utilities" }
 
 [dev-dependencies]
 async-trait = { workspace = true }

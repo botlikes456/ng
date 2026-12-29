@@ -11,13 +11,14 @@ use ng_storage::{
 
 use super::context::DataContext;
 use super::error::DataError;
+use crate::cache::service::CacheService;
 use super::pipeline_cache::PipelineCache;
 use super::row_utils::{get_bool, get_i64, get_json, get_naive_datetime, get_string};
 
 pub struct PipelineService {
     storage: Arc<dyn Storage>,
     table: TableRef,
-    cache: PipelineCache,
+    cache: Arc<PipelineCache>,
 }
 
 impl PipelineService {
@@ -25,7 +26,15 @@ impl PipelineService {
         Self {
             storage,
             table: TableRef::new("pipelines"),
-            cache: PipelineCache::new(),
+            cache: Arc::new(PipelineCache::new()),
+        }
+    }
+
+    pub fn with_cache_service(storage: Arc<dyn Storage>, cache_service: &CacheService) -> Self {
+        Self {
+            storage,
+            table: TableRef::new("pipelines"),
+            cache: cache_service.pipeline_shared(),
         }
     }
 
@@ -34,7 +43,7 @@ impl PipelineService {
     }
 
     pub fn cache(&self) -> &PipelineCache {
-        &self.cache
+        self.cache.as_ref()
     }
 
     async fn assign_ids(

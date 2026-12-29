@@ -285,11 +285,11 @@ coverage (lines, functions, branches) with genuine tests. Starting baseline is ~
 lines, 70.96% functions, 74.93% regions, with PostgreSQL and MySQL integration tests
 passing.
 
-## Follow-up design change (deferred, not yet implemented)
+## Follow-up design change (implemented 2026-12-29)
 
-Status: Proposed for a later change; current Phase 0 implementation still has
-`pager.rs`, `error.rs`, and `capabilities.rs` in `ng-model` and thin re-export modules in
-`ng-storage`.
+Status: Implemented. `error.rs` and `capabilities.rs` now live in `ng-storage`,
+`ng-model` owns only `pager.rs` with `PageableError`, and `ng-storage` converts at the
+boundary via `From<PageableError> for StorageError`.
 
 ### Problem
 
@@ -301,7 +301,7 @@ principle: a module must not know about or import concepts it cannot see in its 
 domain (`model` must not know about `storage`; storage is introduced only in the kernel
 or persistence layer). The same principle applies to all modules/crates.
 
-### Selected design (to implement later)
+### Selected design
 
 Keep storage errors inside `ng-storage` and convert at the boundary:
 

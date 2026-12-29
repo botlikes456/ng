@@ -92,3 +92,39 @@ claim_retry_jitter_ratio = 0.3
 # No safe default: table schema/namespace must match the deployment's storage
 # configuration. The host storage resolver may supply it instead of this file.
 # allocator_table_schema = ""
+
+[cache]
+
+# Enable kernel metadata caches. When false all InternalCache operations become no-ops.
+enabled = true
+
+# Enable the cache heartbeat background loop (wired in Phase 4).
+heartbeat_enabled = true
+
+# Cache heartbeat period in seconds; must be greater than 0.
+heartbeat_interval_seconds = 60
+
+[meta_storage]
+
+# Meta storage connection settings (upstream META_STORAGE_* defaults).
+# type: mysql, postgresql, oracle, mongodb, mssql, snowflake
+type = "mysql"
+username = "watchmen"
+password = "watchmen"
+host = "localhost"
+port = 3306
+name = "watchmen"
+echo = false
+ssl = false
+ssl_ca = ""
+ssl_client_cert = ""
+ssl_client_key = ""
+sid = ""
+
+[super_admin]
+
+# Built-in super-admin principal used by bootstrap helpers.
+tenant_id = "1"
+user_id = "1"
+user_name = "imma-super"
+nick_name = "IMMA Super"

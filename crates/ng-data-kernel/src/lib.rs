@@ -1,3 +1,5 @@
+pub mod bootstrap;
+pub mod cache;
 pub mod config;
 pub mod context;
 pub mod data_source_service;
@@ -21,6 +23,8 @@ pub mod topic_shaper;
 pub mod topic_structure;
 pub mod topic_table;
 
+pub use bootstrap::{build_id_generator, create_meta_storage, super_admin_principal};
+pub use cache::{Cache, CacheError, CacheManager, CacheOptions, CacheService, InternalCache};
 pub use context::{Clock, DataContext, FixedClock, Principal, SystemClock};
 pub use error::DataError;
 pub use internal_id::{IdGenerator, SequenceIdGenerator, SnowflakeIdGenerator};

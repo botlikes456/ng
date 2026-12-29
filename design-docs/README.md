@@ -19,5 +19,7 @@ Each document records:
   commented keys for values that have no safe default.
 - [Workspace Layout and Core Crate Split](./workspace-layout.md) — Phase 0 Cargo
   workspace structure, core crate boundaries, cycle-breaking, and compatibility facade.
+- [Shared Infrastructure](./shared-infrastructure.md) — Phase 1 `ng-utilities` crate,
+  generic FIFO cache manager and cache service, and settings/bootstrap helpers.
 - [Suspended Tasks](./suspend-tasks.md) — Tasks intentionally deferred due to unavailable
   environment or out-of-scope decisions (currently live Kafka/RabbitMQ broker test paths).

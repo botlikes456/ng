@@ -1,6 +1,4 @@
-pub mod capabilities;
 pub mod data_source;
-pub mod error;
 pub mod ids;
 pub mod key_store;
 pub mod monitor;

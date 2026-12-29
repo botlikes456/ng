@@ -1,7 +1,10 @@
-use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use ng_model::{Pipeline, PipelineId, TopicId};
+
+use crate::cache::fifo::{Cache, CacheOptions};
+use crate::cache::internal_cache::InternalCache;
+use crate::cache::manager::{CacheManager, PIPELINE_BY_TOPIC_ID};
 
 pub trait PipelineCacheListener: Send + Sync {
     fn on_pipeline_added(&self, pipeline: &Pipeline);
@@ -9,65 +12,94 @@ pub trait PipelineCacheListener: Send + Sync {
     fn on_cache_cleared(&self);
 }
 
-#[derive(Default)]
+fn default_pipeline_cache<K, V>(maxsize: usize) -> InternalCache<K, V>
+where
+    K: Clone + Eq + std::hash::Hash,
+    V: Clone,
+{
+    InternalCache::enabled(Arc::new(Cache::new(CacheOptions { maxsize, ttl: None })))
+}
+
 pub struct PipelineByTopicCache {
-    entries: RwLock<HashMap<TopicId, Vec<Pipeline>>>,
+    cache: InternalCache<TopicId, Vec<Pipeline>>,
+}
+
+impl Clone for PipelineByTopicCache {
+    fn clone(&self) -> Self {
+        Self {
+            cache: self.cache.clone(),
+        }
+    }
+}
+
+impl Default for PipelineByTopicCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PipelineByTopicCache {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            cache: default_pipeline_cache(512),
+        }
+    }
+
+    pub fn from_internal(cache: InternalCache<TopicId, Vec<Pipeline>>) -> Self {
+        Self { cache }
+    }
+
+    pub(crate) fn from_manager(manager: &CacheManager, enabled: bool) -> Self {
+        Self {
+            cache: bind_cache(manager, PIPELINE_BY_TOPIC_ID, enabled),
+        }
     }
 
     pub fn get(&self, topic_id: &TopicId) -> Option<Vec<Pipeline>> {
-        self.entries
-            .read()
-            .expect("pipeline by-topic cache lock poisoned")
-            .get(topic_id)
-            .cloned()
+        self.cache.get(topic_id)
     }
 
     pub fn declare_no_pipelines(&self, topic_id: &TopicId) {
-        self.entries
-            .write()
-            .expect("pipeline by-topic cache lock poisoned")
-            .insert(topic_id.clone(), Vec::new());
+        self.cache.put(topic_id.clone(), Vec::new());
     }
 
     pub fn remove(&self, topic_id: &TopicId) {
-        self.entries
-            .write()
-            .expect("pipeline by-topic cache lock poisoned")
-            .remove(topic_id);
+        self.cache.remove(topic_id);
     }
 
     pub fn clear(&self) {
-        self.entries
-            .write()
-            .expect("pipeline by-topic cache lock poisoned")
-            .clear();
+        self.cache.clear();
     }
 
     pub fn put(&self, topic_id: TopicId, pipelines: Vec<Pipeline>) -> Vec<Pipeline> {
-        self.entries
-            .write()
-            .expect("pipeline by-topic cache lock poisoned")
-            .insert(topic_id, pipelines.clone())
-            .unwrap_or_default()
+        self.cache.put(topic_id, pipelines).unwrap_or_default()
     }
 
     pub fn keys(&self) -> Vec<TopicId> {
-        self.entries
-            .read()
-            .expect("pipeline by-topic cache lock poisoned")
-            .keys()
-            .cloned()
-            .collect()
+        self.cache.keys()
     }
 }
 
+pub(crate) fn bind_cache<K, V>(
+    manager: &CacheManager,
+    name: &str,
+    enabled: bool,
+) -> InternalCache<K, V>
+where
+    K: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+{
+    if !enabled {
+        return InternalCache::disabled();
+    }
+    let cache = manager
+        .get_typed::<K, V>(name)
+        .expect("default cache must be configured");
+    InternalCache::enabled(cache)
+}
+
 pub struct PipelineCache {
-    by_id: RwLock<HashMap<PipelineId, Pipeline>>,
+    by_id: InternalCache<PipelineId, Pipeline>,
     listeners: RwLock<Vec<Arc<dyn PipelineCacheListener>>>,
     by_topic: PipelineByTopicCache,
 }
@@ -81,9 +113,20 @@ impl Default for PipelineCache {
 impl PipelineCache {
     pub fn new() -> Self {
         Self {
-            by_id: RwLock::new(HashMap::new()),
+            by_id: default_pipeline_cache(1024),
             listeners: RwLock::new(Vec::new()),
             by_topic: PipelineByTopicCache::new(),
+        }
+    }
+
+    pub fn from_caches(
+        by_id: InternalCache<PipelineId, Pipeline>,
+        by_topic: PipelineByTopicCache,
+    ) -> Self {
+        Self {
+            by_id,
+            listeners: RwLock::new(Vec::new()),
+            by_topic,
         }
     }
 
@@ -147,9 +190,7 @@ impl PipelineCache {
     pub fn put(&self, pipeline: Pipeline) -> Option<Pipeline> {
         let existing = self
             .by_id
-            .write()
-            .expect("pipeline cache lock poisoned")
-            .insert(pipeline.pipeline_id.clone(), pipeline.clone());
+            .put(pipeline.pipeline_id.clone(), pipeline.clone());
         if let Some(existing) = &existing {
             self.fire_pipeline_removed(existing);
         }
@@ -159,19 +200,11 @@ impl PipelineCache {
     }
 
     pub fn get(&self, pipeline_id: &PipelineId) -> Option<Pipeline> {
-        self.by_id
-            .read()
-            .expect("pipeline cache lock poisoned")
-            .get(pipeline_id)
-            .cloned()
+        self.by_id.get(pipeline_id)
     }
 
     pub fn remove(&self, pipeline_id: &PipelineId) -> Option<Pipeline> {
-        let existing = self
-            .by_id
-            .write()
-            .expect("pipeline cache lock poisoned")
-            .remove(pipeline_id);
+        let existing = self.by_id.remove(pipeline_id);
         if let Some(existing) = &existing {
             self.by_topic.remove(&existing.topic_id);
         }
@@ -179,22 +212,15 @@ impl PipelineCache {
     }
 
     pub fn all(&self) -> Vec<Pipeline> {
-        self.by_id
-            .read()
-            .expect("pipeline cache lock poisoned")
-            .values()
-            .cloned()
-            .collect()
+        self.by_id.values()
     }
 
     pub fn clear(&self) {
-        self.by_id
-            .write()
-            .expect("pipeline cache lock poisoned")
-            .clear();
+        self.by_id.clear();
         self.fire_cache_cleared();
         self.by_topic.clear();
     }
+
 }
 
 #[cfg(test)]
@@ -304,6 +330,10 @@ mod tests {
 
     #[test]
     fn by_topic_cache_tracks_empty_and_replaced_entries() {
+        let defaulted = PipelineByTopicCache::default();
+        assert!(defaulted.keys().is_empty());
+        let from_internal = PipelineByTopicCache::from_internal(defaulted.cache.clone());
+        assert!(from_internal.keys().is_empty());
         let cache = PipelineCache::new();
         let topic = TopicId::new("topic-x");
         cache.by_topic().declare_no_pipelines(&topic);
@@ -326,5 +356,30 @@ mod tests {
         assert!(cache.by_topic().get(&topic).is_none());
         cache.by_topic().clear();
         assert!(cache.by_topic().keys().is_empty());
+    }
+
+    #[test]
+    fn disabled_pipeline_cache_keeps_listener_contract() {
+        let cache = PipelineCache::from_caches(
+            InternalCache::disabled(),
+            PipelineByTopicCache::from_internal(InternalCache::disabled()),
+        );
+                let listener = Arc::new(RecordingListener::default());
+        cache.add_cache_listener(listener.clone());
+        let item = pipeline("p1", "topic-a", "first");
+        assert!(cache.put(item.clone()).is_none());
+        assert!(cache.get(&item.pipeline_id).is_none());
+        assert!(cache.all().is_empty());
+        cache.by_topic().declare_no_pipelines(&item.topic_id);
+        assert!(cache.by_topic().keys().is_empty());
+        assert_eq!(
+            listener.events.lock().unwrap().as_slice(),
+            ["added:p1".to_string()]
+        );
+        cache.clear();
+        assert_eq!(
+            listener.events.lock().unwrap().last().map(String::as_str),
+            Some("cleared")
+        );
     }
 }

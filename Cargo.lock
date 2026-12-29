@@ -2080,6 +2080,7 @@ dependencies = [
  "ng-kernel",
  "ng-model",
  "ng-storage",
+ "ng-utilities",
  "serde_json",
  "serde_yaml",
  "tokio",
@@ -2116,6 +2117,7 @@ dependencies = [
  "chrono",
  "indexmap",
  "md5",
+ "ng-backend",
  "ng-model",
  "ng-storage",
  "rand 0.8.8",
@@ -2163,7 +2165,6 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_json",
- "thiserror 2.0.23",
 ]
 
 [[package]]
@@ -2176,7 +2177,22 @@ dependencies = [
  "ng-model",
  "serde",
  "serde_json",
+ "thiserror 2.0.23",
  "tokio",
+]
+
+[[package]]
+name = "ng-utilities"
+version = "0.1.0"
+dependencies = [
+ "bigdecimal",
+ "chrono",
+ "indexmap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.23",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

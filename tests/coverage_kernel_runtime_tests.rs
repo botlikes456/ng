@@ -5948,7 +5948,7 @@ async fn scripted_surface_snapshot_and_rerun_error_paths() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{page}");
-    assert!(page["data"].as_array().unwrap().len() >= 1);
+    assert!(!page["data"].as_array().unwrap().is_empty());
 
     // Monitor rerun trigger failure propagates through the uid route.
     *harness.metadata.state().find_table_error.lock().unwrap() = Some((

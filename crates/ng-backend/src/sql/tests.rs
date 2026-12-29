@@ -2868,7 +2868,7 @@ fn restricted_dialect_covers_every_renderer_branch() {
             Condition::Expr(Expr {
                 left: column(),
                 op,
-                right: if right.is_none() { None } else { right },
+                right,
             }),
         ));
         assert!(dialect.render_find(&request).is_err());
