@@ -202,7 +202,7 @@ impl TopicSnapshotRunner {
             let source_data = source_service
                 .find_previous_data_by_id(*data_id, true)
                 .await?
-                .expect("find_previous_data_by_id with raise_on_not_found returns data");
+                .unwrap_or_default();
             let mut task_data = Row::new();
             task_data.insert("originaldataid".to_string(), Value::Int(*data_id));
             for (key, value) in &source_data {

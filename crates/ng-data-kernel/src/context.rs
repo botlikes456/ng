@@ -1,4 +1,6 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use chrono::{NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
@@ -70,19 +72,19 @@ impl FixedClock {
     }
 
     pub fn set(&self, now: NaiveDateTime) {
-        let mut guard = self.now.write().expect("fixed clock lock poisoned");
+        let mut guard = self.now.write();
         *guard = now;
     }
 
     pub fn advance_seconds(&self, seconds: i64) {
-        let mut guard = self.now.write().expect("fixed clock lock poisoned");
+        let mut guard = self.now.write();
         *guard += chrono::Duration::seconds(seconds);
     }
 }
 
 impl Clock for FixedClock {
     fn now(&self) -> NaiveDateTime {
-        *self.now.read().expect("fixed clock lock poisoned")
+        *self.now.read()
     }
 }
 
@@ -96,10 +98,7 @@ pub struct DataContext {
 
 impl DataContext {
     pub fn new(principal: Principal) -> Self {
-        // Worker id 0 is always within the valid range 0..=MAX_WORKER_ID.
-        let ids: Arc<dyn IdGenerator> = Arc::new(
-            SnowflakeIdGenerator::new(0).expect("worker id 0 is within the valid range"),
-        );
+        let ids: Arc<dyn IdGenerator> = Arc::new(SnowflakeIdGenerator::zero_worker());
         Self {
             principal,
             encryption: Arc::new(EncryptionService::default()),

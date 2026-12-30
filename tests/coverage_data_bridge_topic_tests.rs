@@ -6262,7 +6262,7 @@ async fn topic_service_create_find_and_schema_cache() {
         ],
     );
     invalid_topic.tenant_id = ctx.tenant_id().clone();
-    let row = serialize_topic(&invalid_topic);
+    let row = serialize_topic(&invalid_topic).unwrap();
     metadata.insert(&TableRef::new("topics"), &row).await.unwrap();
     assert!(service.schema_by_id(&invalid_topic.topic_id).await.is_err());
     assert!(
@@ -6597,7 +6597,7 @@ fn topic_serialization_roundtrips_and_defaults() {
         last_modified_by: Some("u-2".into()),
         version: 5,
     };
-    let row = serialize_topic(&full);
+    let row = serialize_topic(&full).unwrap();
     assert_eq!(
         row.get("type"),
         Some(&Value::String("aggregate".into()))

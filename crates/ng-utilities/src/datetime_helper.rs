@@ -64,9 +64,9 @@ pub fn decimal_to_json_value(value: &BigDecimal) -> JsonValue {
     }
     let float = value.to_f64().unwrap_or(f64::NAN);
     if float.abs() <= JSON_SAFE_DECIMAL_LIMIT as f64 {
-        return JsonValue::Number(
-            Number::from_f64(float).expect("finite decimal fits in f64"),
-        );
+        return Number::from_f64(float)
+            .map(JsonValue::Number)
+            .unwrap_or(JsonValue::String(value.to_string()));
     }
     JsonValue::String(value.to_string())
 }
@@ -593,7 +593,7 @@ pub fn get_day_of_week(date: NaiveDate) -> i64 {
 }
 
 pub fn get_week_of_year(date: NaiveDate) -> i64 {
-    let first_day = NaiveDate::from_ymd_opt(date.year(), 1, 1).expect("valid year");
+    let first_day = NaiveDate::from_ymd_opt(date.year(), 1, 1).unwrap_or(date);
     let first_weekday = get_day_of_week(first_day);
     let days_to_first_sunday = (8 - first_weekday) % 7;
     let ordinal0 = i64::from(date.ordinal0());
@@ -605,7 +605,8 @@ pub fn get_week_of_year(date: NaiveDate) -> i64 {
 }
 
 pub fn get_week_of_month(date: NaiveDate) -> i64 {
-    let first_day = NaiveDate::from_ymd_opt(date.year(), date.month(), 1).expect("valid month");
+    let first_day =
+        NaiveDate::from_ymd_opt(date.year(), date.month(), 1).unwrap_or(date);
     let first_day_week = get_week_of_year(first_day);
     let week_of_year = get_week_of_year(date);
     if first_day_week == week_of_year {
@@ -624,24 +625,24 @@ pub fn get_week_of_month(date: NaiveDate) -> i64 {
 pub fn to_yesterday(process_date: NaiveDate) -> NaiveDate {
     process_date
         .checked_sub_signed(Duration::days(1))
-        .expect("date within supported range")
+        .unwrap_or(process_date)
 }
 
 pub fn to_previous_week(process_date: NaiveDate) -> NaiveDate {
     let weekday = i64::from(process_date.weekday().number_from_monday());
     process_date
         .checked_sub_signed(Duration::days(weekday % 7 + 7))
-        .expect("date within supported range")
+        .unwrap_or(process_date)
 }
 
 pub fn to_previous_month(process_date: NaiveDate) -> NaiveDate {
     let first_day = NaiveDate::from_ymd_opt(process_date.year(), process_date.month(), 1)
-        .expect("valid month");
+        .unwrap_or(process_date);
     let previous_last = first_day
         .checked_sub_signed(Duration::days(1))
-        .expect("date within supported range");
+        .unwrap_or(first_day);
     NaiveDate::from_ymd_opt(previous_last.year(), previous_last.month(), 1)
-        .expect("valid month")
+        .unwrap_or(process_date)
 }
 
 fn try_to_move_date(
@@ -819,7 +820,7 @@ pub fn move_hour_datetime(
                 datetime.time().minute(),
                 datetime.time().second(),
             )
-            .expect("clamped hour is valid");
+            .unwrap_or(datetime.time());
             Ok(NaiveDateTime::new(datetime.date(), new_time))
         }
         "+" => {
@@ -892,7 +893,7 @@ pub fn move_minute_datetime(
                 minute,
                 datetime.time().second(),
             )
-            .expect("clamped minute is valid");
+            .unwrap_or(datetime.time());
             Ok(NaiveDateTime::new(datetime.date(), new_time))
         }
         "+" => {
@@ -972,7 +973,7 @@ pub fn move_second_datetime(
                 datetime.time().minute(),
                 second,
             )
-            .expect("clamped second is valid");
+            .unwrap_or(datetime.time());
             Ok(NaiveDateTime::new(datetime.date(), new_time))
         }
         "+" => {

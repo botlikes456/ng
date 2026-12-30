@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use ng_data_kernel::TopicService;
 use crate::error::KernelError;
@@ -34,10 +36,7 @@ impl CompiledPipelineCache {
     ) -> Result<Option<Arc<CompiledPipeline>>, KernelError> {
         let signature = Self::signature(pipeline);
         let entry = {
-            let guard = self
-                .entries
-                .read()
-                .expect("compiled pipeline cache lock poisoned");
+            let guard = self.entries.read();
             guard.get(&pipeline.pipeline_id).map(|entry| {
                 (
                     entry.signature.clone(),
@@ -73,23 +72,17 @@ impl CompiledPipelineCache {
             topic_versions: compiled.topic_versions.clone(),
             compiled,
         };
-        self.entries
-            .write()
-            .expect("compiled pipeline cache lock poisoned")
+        self.entries.write()
             .insert(pipeline.pipeline_id.clone(), entry);
     }
 
     pub fn invalidate(&self, pipeline_id: &PipelineId) {
-        self.entries
-            .write()
-            .expect("compiled pipeline cache lock poisoned")
+        self.entries.write()
             .remove(pipeline_id);
     }
 
     pub fn clear(&self) {
-        self.entries
-            .write()
-            .expect("compiled pipeline cache lock poisoned")
+        self.entries.write()
             .clear();
     }
 }

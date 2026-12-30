@@ -398,6 +398,30 @@ async fn snapshot_builders_match_watchmen_structure() {
         Some(&Value::Date(NaiveDate::from_ymd_opt(2026, 2, 28).unwrap()))
     );
     assert_eq!(monthly.find("processEndDay"), Some(&Value::Int(28)));
+    let thirty_day_month = build_variables(
+        NaiveDate::from_ymd_opt(2026, 4, 10).unwrap(),
+        TopicSnapshotFrequency::Monthly,
+    );
+    assert_eq!(
+        thirty_day_month.find("processEndDate"),
+        Some(&Value::Date(NaiveDate::from_ymd_opt(2026, 4, 30).unwrap()))
+    );
+    let leap_february = build_variables(
+        NaiveDate::from_ymd_opt(2024, 2, 10).unwrap(),
+        TopicSnapshotFrequency::Monthly,
+    );
+    assert_eq!(
+        leap_february.find("processEndDate"),
+        Some(&Value::Date(NaiveDate::from_ymd_opt(2024, 2, 29).unwrap()))
+    );
+    let december = build_variables(
+        NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+        TopicSnapshotFrequency::Monthly,
+    );
+    assert_eq!(
+        december.find("processEndDate"),
+        Some(&Value::Date(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()))
+    );
 }
 
 #[tokio::test]

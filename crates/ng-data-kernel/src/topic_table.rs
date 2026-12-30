@@ -33,12 +33,8 @@ pub fn build_table_spec_from_schema(
     };
     if topic.kind == TopicKind::Synonym {
         let columns = schema
-            .column_factors()
-            .iter()
-            .map(|factor| {
-                let factor_type = factor
-                    .factor_type
-                    .expect("column factor must declare a factor type");
+            .column_factor_entries()
+            .map(|(factor, factor_type, _)| {
                 ColumnSpec::new(
                     canonical_column_name(&factor.name),
                     ColumnType::factor(factor_type, factor.precision.clone()),
@@ -48,10 +44,7 @@ pub fn build_table_spec_from_schema(
         return Ok(TableSpec::new(table, columns));
     }
     let mut columns = vec![ColumnSpec::new(ID_COLUMN, ColumnType::BigInt).not_null()];
-    for factor in schema.column_factors() {
-        let factor_type = factor
-            .factor_type
-            .expect("column factor must declare a factor type");
+    for (factor, factor_type, _) in schema.column_factor_entries() {
         columns.push(ColumnSpec::new(
             canonical_column_name(&factor.name),
             ColumnType::factor(factor_type, factor.precision.clone()),
@@ -87,7 +80,7 @@ pub fn build_table_spec_from_schema(
                     .entry(group_name.to_string())
                     .or_default()
                     .push(column);
-            } else {
+            } else if group_name.starts_with("i-") {
                 normal_groups
                     .entry(group_name.to_string())
                     .or_default()

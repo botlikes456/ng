@@ -24,6 +24,10 @@ fn writer_error(message: impl Into<String>) -> KernelError {
     KernelError::writer(message)
 }
 
+fn client_build_error(error: impl std::fmt::Display) -> KernelError {
+    writer_error(format!("failed to build HTTP client: {error}"))
+}
+
 /// Built-in HTTP external writer. Sends the same payload shape as Python
 /// `StandardExternalWriter`: `{code, data, triggerType}`.
 pub struct StandardExternalWriter {
@@ -84,7 +88,7 @@ impl ExternalWriter for StandardExternalWriter {
         let client = reqwest::Client::builder()
             .timeout(self.timeout)
             .build()
-            .expect("failed to build HTTP client");
+            .map_err(client_build_error)?;
         let mut request = client
             .post(url.trim())
             .header("Content-Type", "application/json")
@@ -177,8 +181,9 @@ impl ExternalWriter for KafkaExternalWriter {
                 writer_error("Kafka topic name cannot be empty (check 'pat' parameter)")
             })?
             .to_string();
-        let payload = serde_json::to_vec(&ng_model::row_to_json(current_data))
-            .expect("failed to serialize Kafka payload");
+        let payload = ng_model::row_to_json(current_data)
+            .to_string()
+            .into_bytes();
         let broker_list = brokers
             .split(',')
             .map(str::trim)
@@ -273,4 +278,15 @@ pub fn register_prebuilt_writers(registry: &ExternalWriterRegistry) {
     registry.register_factory(Arc::new(StandardExternalWriterFactory));
     registry.register_factory(Arc::new(KafkaExternalWriterFactory));
     registry.register_factory(Arc::new(ElasticSearchExternalWriterFactory));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_build_error_maps_to_writer_error() {
+        let error = client_build_error("boom");
+        assert!(error.to_string().contains("failed to build HTTP client: boom"));
+    }
 }

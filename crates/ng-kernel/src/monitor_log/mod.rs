@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use serde::Serialize;
 use ng_data_kernel::TopicService;
 use crate::config::KernelConfig;
 use crate::error::KernelError;
@@ -11,6 +12,12 @@ use crate::trigger::{TopicSelector, TriggerPort, TriggerPortSlot, TriggerRequest
 use ng_model::{MonitorLogStatus, PipelineMonitorLog, TenantId, TopicKind, row_from_json};
 
 pub use service::PipelineMonitorLogDataService;
+
+fn serialize_monitor_log<T: Serialize>(value: &T) -> Result<serde_json::Value, KernelError> {
+    serde_json::to_value(value).map_err(|error| KernelError::MonitorLog {
+        message: format!("monitor log serialization failed: {error}"),
+    })
+}
 
 #[async_trait]
 pub trait MonitorLogSink: Send + Sync {
@@ -72,8 +79,7 @@ impl MonitorLogSink for TopicMonitorLogSink {
         else {
             return Ok(());
         };
-        let value =
-            serde_json::to_value(&log).expect("monitor log serialization cannot fail");
+        let value = serialize_monitor_log(&log)?;
         let Some(data) = row_from_json(&value) else {
             return Err(KernelError::MonitorLog {
                 message: "monitor log is not an object".to_string(),
@@ -89,5 +95,27 @@ impl MonitorLogSink for TopicMonitorLogSink {
         };
         self.trigger_port.trigger(request).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailingSerialize;
+
+    impl Serialize for FailingSerialize {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("boom"))
+        }
+    }
+
+    #[test]
+    fn serialize_monitor_log_reports_serialization_errors() {
+        let error = serialize_monitor_log(&FailingSerialize).unwrap_err();
+        assert!(error.to_string().contains("serialization failed"));
     }
 }

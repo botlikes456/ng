@@ -191,8 +191,7 @@ fn compile_computed(
         let mut routes = Vec::new();
         let mut otherwise: Option<Box<CompiledParameter>> = None;
         for parameter in compiled {
-            if parameter.condition.is_some() {
-                let condition = parameter.condition.clone().expect("checked");
+            if let Some(condition) = parameter.condition.clone() {
                 routes.push((condition, parameter));
             } else {
                 if otherwise.is_some() {

@@ -33,7 +33,7 @@ pub async fn run_system_action(
             }
             let value = message.evaluate(variables, data_context).await?;
             touched_value(log, &value);
-            tracing::warn!(severity = ?severity, message = %value);
+            tracing::warn!(severity = ?severity, message = %value, "pipeline alarm");
             Ok(())
         }
         CompiledAction::CopyToMemory {

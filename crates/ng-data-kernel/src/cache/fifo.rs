@@ -1,6 +1,8 @@
 use std::any::Any;
 use std::hash::Hash;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
@@ -105,8 +107,8 @@ where
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, CacheState<K, V>> {
-        self.state.lock().expect("cache lock poisoned")
+    fn lock(&self) -> parking_lot::MutexGuard<'_, CacheState<K, V>> {
+        self.state.lock()
     }
 
     pub fn options(&self) -> CacheOptions {

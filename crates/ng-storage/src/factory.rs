@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use async_trait::async_trait;
 
@@ -82,35 +84,23 @@ impl StorageRegistry {
 
     pub fn register(&self, factory: Arc<dyn StorageFactory>) {
         let backend = factory.backend();
-        let mut guard = self
-            .factories
-            .write()
-            .expect("storage registry lock poisoned");
+        let mut guard = self.factories.write();
         guard.insert(backend, factory);
     }
 
     pub fn unregister(&self, backend: &BackendKind) -> Option<Arc<dyn StorageFactory>> {
-        let mut guard = self
-            .factories
-            .write()
-            .expect("storage registry lock poisoned");
+        let mut guard = self.factories.write();
         guard.remove(backend)
     }
 
     pub fn has(&self, backend: &BackendKind) -> bool {
-        let guard = self
-            .factories
-            .read()
-            .expect("storage registry lock poisoned");
+        let guard = self.factories.read();
         guard.contains_key(backend)
     }
 
     pub async fn create(&self, config: &StorageConfig) -> Result<Arc<dyn Storage>, StorageError> {
         let factory = {
-            let guard = self
-                .factories
-                .read()
-                .expect("storage registry lock poisoned");
+            let guard = self.factories.read();
             guard.get(&config.backend).cloned()
         };
         let factory = factory.ok_or_else(|| {

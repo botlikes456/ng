@@ -461,7 +461,7 @@ async fn pipeline_service_crud_cache_and_maintenance_methods() {
         ..Pipeline::default()
     };
     let dup_created = service.create(&mut dup, &context).await.unwrap();
-    let dup_row = serialize_pipeline(&dup_created);
+    let dup_row = serialize_pipeline(&dup_created).unwrap();
     storage
         .insert(&TableRef::new("pipelines"), &dup_row)
         .await

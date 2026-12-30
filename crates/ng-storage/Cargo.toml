@@ -12,6 +12,7 @@ chrono = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 ng-model = { path = "../ng-model" }
+parking_lot = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

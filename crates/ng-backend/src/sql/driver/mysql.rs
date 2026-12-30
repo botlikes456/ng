@@ -156,9 +156,12 @@ fn convert_mysql_value(value: MyValue, column_type: u8) -> Value {
 }
 
 fn convert_mysql_row(columns: &[(String, u8)], row: MyRow) -> Row {
-    let values = row.unwrap();
+    let values = row
+        .unwrap_raw()
+        .into_iter()
+        .map(|value| value.unwrap_or(MyValue::NULL));
     let mut output = IndexMap::new();
-    for ((column, column_type), value) in columns.iter().cloned().zip(values.into_iter()) {
+    for ((column, column_type), value) in columns.iter().cloned().zip(values) {
         output.insert(column, convert_mysql_value(value, column_type));
     }
     output

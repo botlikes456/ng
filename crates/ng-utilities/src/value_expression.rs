@@ -166,7 +166,7 @@ pub fn is_not_empty(value: &ExpressionValue) -> bool {
 }
 
 fn normalize_time(time: NaiveTime) -> NaiveTime {
-    time.with_nanosecond(0).expect("zero nanosecond is valid")
+    time.with_nanosecond(0).unwrap_or(time)
 }
 
 pub fn equals_decimal(value: &ExpressionValue, another: &ExpressionValue) -> bool {

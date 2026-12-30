@@ -149,9 +149,6 @@ impl PipelineMonitorLogDataService {
         });
         let item_count = logs.len() as u64;
         let pageable = criteria.pageable();
-        pageable
-            .validate()
-            .expect("monitor log pageable is validated");
         let (page_number, page_count) =
             compute_page(item_count, pageable.page_size, pageable.page_number);
         let offset = page_offset(pageable.page_size, page_number) as usize;

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use ng_model::{Factor, Topic, TopicId, TopicKind, TopicType, Value};
 use ng_storage::{
@@ -42,17 +44,13 @@ impl TopicService {
     }
 
     pub fn invalidate(&self, topic_id: &TopicId) {
-        self.schema_cache
-            .write()
-            .expect("topic schema cache lock poisoned")
+        self.schema_cache.write()
             .remove(topic_id);
     }
 
     fn cache_schema(&self, topic: &Topic) -> Result<Arc<TopicSchema>, DataError> {
         let schema = Arc::new(TopicSchema::new(topic.clone())?);
-        self.schema_cache
-            .write()
-            .expect("topic schema cache lock poisoned")
+        self.schema_cache.write()
             .insert(topic.topic_id.clone(), schema.clone());
         Ok(schema)
     }
@@ -80,7 +78,7 @@ impl TopicService {
         topic.last_modified_at = Some(now);
         topic.last_modified_by = ctx.principal.actor_id();
         let schema = self.cache_schema(topic)?;
-        let row = serialize_topic(topic);
+        let row = serialize_topic(topic)?;
         self.storage.insert(&self.table, &row).await?;
         if self.sync_structure
             && let Some(data_source_id) = &topic.data_source_id
@@ -130,7 +128,7 @@ impl TopicService {
         topic.last_modified_by = ctx.principal.actor_id();
         topic.version = existing.version + 1;
         let schema = self.cache_schema(topic)?;
-        let row = serialize_topic(topic);
+        let row = serialize_topic(topic)?;
         let mut update_values = row;
         update_values.shift_remove("topic_id");
         let criteria = Criteria::new(vec![
@@ -264,10 +262,7 @@ impl TopicService {
         &self,
         topic_id: &TopicId,
     ) -> Result<Option<Arc<TopicSchema>>, DataError> {
-        if let Some(schema) = self
-            .schema_cache
-            .read()
-            .expect("topic schema cache lock poisoned")
+        if let Some(schema) = self.schema_cache.read()
             .get(topic_id)
             .cloned()
         {
@@ -288,10 +283,7 @@ impl TopicService {
         let Some(topic) = self.find_by_name(name, tenant_id).await? else {
             return Ok(None);
         };
-        if let Some(schema) = self
-            .schema_cache
-            .read()
-            .expect("topic schema cache lock poisoned")
+        if let Some(schema) = self.schema_cache.read()
             .get(&topic.topic_id)
             .cloned()
         {
@@ -301,10 +293,7 @@ impl TopicService {
     }
 
     pub async fn schema_of(&self, topic: &Topic) -> Result<Arc<TopicSchema>, DataError> {
-        if let Some(schema) = self
-            .schema_cache
-            .read()
-            .expect("topic schema cache lock poisoned")
+        if let Some(schema) = self.schema_cache.read()
             .get(&topic.topic_id)
             .cloned()
         {
@@ -314,14 +303,24 @@ impl TopicService {
     }
 }
 
-fn enum_to_value<T: serde::Serialize>(value: &T) -> Value {
-    match serde_json::to_value(value).expect("topic enum serialization cannot fail") {
-        serde_json::Value::String(text) => Value::String(text),
-        other => Value::from_json(other),
+fn enum_to_value<T: serde::Serialize>(value: &T) -> Result<Value, DataError> {
+    match serde_json::to_value(value).map_err(|error| DataError::invalid_data(error.to_string()))? {
+        serde_json::Value::String(text) => Ok(Value::String(text)),
+        other => Ok(Value::from_json(other)),
     }
 }
 
-pub fn serialize_topic(topic: &Topic) -> ng_model::Row {
+fn factors_to_value(factors: &[Factor]) -> Result<Value, DataError> {
+    serde_json::to_value(factors)
+        .map(Value::from_json)
+        .map_err(invalid_data_from_json)
+}
+
+fn invalid_data_from_json(error: serde_json::Error) -> DataError {
+    DataError::invalid_data(error.to_string())
+}
+
+pub fn serialize_topic(topic: &Topic) -> Result<ng_model::Row, DataError> {
     let mut row = ng_model::Row::new();
     row.insert(
         "topic_id".to_string(),
@@ -336,8 +335,8 @@ pub fn serialize_topic(topic: &Topic) -> ng_model::Row {
             .map(Value::String)
             .unwrap_or(Value::Null),
     );
-    row.insert("type".to_string(), enum_to_value(&topic.topic_type));
-    row.insert("kind".to_string(), enum_to_value(&topic.kind));
+    row.insert("type".to_string(), enum_to_value(&topic.topic_type)?);
+    row.insert("kind".to_string(), enum_to_value(&topic.kind)?);
     row.insert(
         "data_source_id".to_string(),
         topic
@@ -346,9 +345,7 @@ pub fn serialize_topic(topic: &Topic) -> ng_model::Row {
             .map(|value| Value::String(value.to_string()))
             .unwrap_or(Value::Null),
     );
-    let factors = serde_json::to_value(&topic.factors)
-        .expect("topic factors are always serializable");
-    row.insert("factors".to_string(), Value::from_json(factors));
+    row.insert("factors".to_string(), factors_to_value(&topic.factors)?);
     row.insert(
         "tenant_id".to_string(),
         Value::String(topic.tenant_id.to_string()),
@@ -381,7 +378,7 @@ pub fn serialize_topic(topic: &Topic) -> ng_model::Row {
             .unwrap_or(Value::Null),
     );
     row.insert("version".to_string(), Value::Int(topic.version));
-    row
+    Ok(row)
 }
 
 pub fn deserialize_topic(row: &ng_model::Row) -> Result<Topic, DataError> {
@@ -431,9 +428,21 @@ mod tests {
     use ng_model::Row;
     use std::sync::Arc;
 
+    struct FailingSerialize;
+
+    impl serde::Serialize for FailingSerialize {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(<S::Error as serde::ser::Error>::custom("boom"))
+        }
+    }
+
     enum ProbeSerialize {
         Text,
         Number,
+        Error,
     }
 
     impl serde::Serialize for ProbeSerialize {
@@ -444,26 +453,36 @@ mod tests {
             match self {
                 Self::Text => serializer.serialize_str("probe"),
                 Self::Number => serializer.serialize_u32(7),
+                Self::Error => Err(<S::Error as serde::ser::Error>::custom("probe error")),
             }
         }
     }
 
     #[test]
     fn enum_to_value_supports_non_string_and_reports_errors() {
-        assert_eq!(enum_to_value(&42u32), Value::Int(42));
+        assert_eq!(enum_to_value(&42u32).unwrap(), Value::Int(42));
         assert_eq!(
-            enum_to_value(&vec![1, 2]),
+            enum_to_value(&vec![1, 2]).unwrap(),
             Value::Array(vec![Value::Int(1), Value::Int(2)])
         );
         assert_eq!(
-            enum_to_value(&ProbeSerialize::Text),
+            enum_to_value(&ProbeSerialize::Text).unwrap(),
             Value::String("probe".into())
         );
         assert_eq!(
-            enum_to_value(&ProbeSerialize::Number),
+            enum_to_value(&ProbeSerialize::Number).unwrap(),
             Value::Int(7)
         );
-
+        assert!(
+            enum_to_value(&ProbeSerialize::Error)
+                .unwrap_err()
+                .to_string()
+                .contains("probe error")
+        );
+        assert!(enum_to_value(&FailingSerialize).unwrap_err().to_string().contains("boom"));
+        assert!(factors_to_value(&[]).is_ok());
+        let error = invalid_data_from_json(serde_json::from_str::<i64>("bad").unwrap_err());
+        assert!(error.to_string().contains("invalid"));
     }
     struct FailAfterIds {
         calls: std::sync::atomic::AtomicUsize,

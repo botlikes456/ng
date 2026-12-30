@@ -194,12 +194,12 @@ impl WorkerSlotGenerator {
                     state.local_last_beat_ms = now_ms;
                 }
                 Ok(false) => {
-                    tracing::warn!(message = "snowflake worker slot was reclaimed; acquiring a new slot", worker_id);
+                    tracing::warn!(worker_id, "snowflake worker slot was reclaimed; acquiring a new slot");
                     reset_worker_state(state);
                     self.claim_worker(state).await?;
                 }
                 Err(error) => {
-                    tracing::warn!(message = "snowflake worker renewal failed; reclaiming before emitting", %error, worker_id);
+                    tracing::warn!(%error, worker_id, "snowflake worker renewal failed; reclaiming before emitting");
                     reset_worker_state(state);
                     self.claim_worker(state).await?;
                 }
@@ -362,7 +362,7 @@ impl WorkerSlotGenerator {
         };
         let content = format!("worker_id={worker_id}\nowner_token={owner_token}\n");
         if let Err(error) = std::fs::write(path, content) {
-            tracing::warn!(message = "failed to write snowflake shutdown release file", %error, path);
+            tracing::warn!(%error, path, "failed to write snowflake shutdown release file");
         }
     }
 
@@ -373,7 +373,7 @@ impl WorkerSlotGenerator {
         if let Err(error) = std::fs::remove_file(path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(message = "failed to remove snowflake shutdown release file", %error, path);
+            tracing::warn!(%error, path, "failed to remove snowflake shutdown release file");
         }
     }
 }
@@ -422,11 +422,11 @@ impl WorkerSlotInner {
         match self.renew_worker(worker_id, &owner_token, now_ms).await {
             Ok(true) => state.local_last_beat_ms = now_ms,
             Ok(false) => {
-                tracing::warn!(message = "snowflake heartbeat lost its worker slot; next_id will re-claim", worker_id);
+                tracing::warn!(worker_id, "snowflake heartbeat lost its worker slot; next_id will re-claim");
                 reset_worker_state(&mut state);
             }
             Err(error) => {
-                tracing::warn!(message = "snowflake heartbeat failed", %error, worker_id);
+                tracing::warn!(%error, worker_id, "snowflake heartbeat failed");
             }
         }
     }

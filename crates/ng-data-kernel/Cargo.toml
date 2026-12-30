@@ -23,6 +23,7 @@ toml = { workspace = true }
 tracing = { workspace = true }
 ng-model = { path = "../ng-model" }
 ng-storage = { path = "../ng-storage" }
+parking_lot = { workspace = true }
 
 [dev-dependencies]
 ng-backend = { path = "../ng-backend", default-features = false }

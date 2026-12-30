@@ -250,14 +250,20 @@ pub fn build_snapshot_tag(
 
 fn last_day_of_month(date: chrono::NaiveDate) -> chrono::NaiveDate {
     use chrono::Datelike;
-    let next = if date.month() == 12 {
-        chrono::NaiveDate::from_ymd_opt(date.year() + 1, 1, 1)
-    } else {
-        chrono::NaiveDate::from_ymd_opt(date.year(), date.month() + 1, 1)
+    let year = date.year();
+    let month = date.month();
+    let day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
     };
-    next.expect("valid next month")
-        .pred_opt()
-        .expect("valid previous day")
+    chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap_or(date)
 }
 
 pub fn build_variables(
@@ -272,7 +278,9 @@ pub fn build_variables(
     variables.put("processStartDate", Value::Date(process_date));
     let end_date = match frequency {
         TopicSnapshotFrequency::Daily => process_date,
-        TopicSnapshotFrequency::Weekly => process_date + chrono::Duration::days(6),
+        TopicSnapshotFrequency::Weekly => process_date
+            .checked_add_signed(chrono::Duration::days(6))
+            .unwrap_or(process_date),
         TopicSnapshotFrequency::Monthly => last_day_of_month(process_date),
     };
     variables.put("processEndYear", Value::Int(end_date.year() as i64));

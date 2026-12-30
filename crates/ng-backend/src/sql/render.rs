@@ -365,8 +365,8 @@ impl<'a, D: SqlDialect + ?Sized> SqlRenderer<'a, D> {
 
     fn render_find_inner(&mut self, request: &FindRequest) -> Result<String, StorageError> {
         let capabilities = self.dialect.capabilities();
-        if request.lock.is_some() {
-            capabilities.require(match request.lock.unwrap() {
+        if let Some(lock) = request.lock {
+            capabilities.require(match lock {
                 ng_storage::RowLock::ForUpdate => Capability::RowLock,
                 ng_storage::RowLock::ForUpdateNoWait => Capability::RowLockNoWait,
                 ng_storage::RowLock::ForUpdateSkipLocked => Capability::SkipLocked,

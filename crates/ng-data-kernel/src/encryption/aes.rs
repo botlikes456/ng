@@ -41,7 +41,7 @@ impl AesEncryptor {
     }
 
     fn cipher(&self) -> Aes256 {
-        Aes256::new_from_slice(&self.key).expect("AES-256 key is valid")
+        Aes256::new(GenericArray::from_slice(&self.key))
     }
 
     /// PyCryptodome `AES.MODE_CFB` defaults to an 8-bit segment size.

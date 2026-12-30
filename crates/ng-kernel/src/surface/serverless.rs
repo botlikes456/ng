@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
 use crate::surface::{ApiError, PipelineSurface};
+
+fn serialize_json_value<T: Serialize>(value: &T) -> Result<JsonValue, ApiError> {
+    serde_json::to_value(value)
+        .map_err(|error| ApiError::internal(format!("trigger result serialization failed: {error}")))
+}
 use ng_model::{PipelineTriggerData, PipelineTriggerDataWithPat, PipelineTriggerResult};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -103,8 +108,7 @@ async fn handle_function_url_inner(
                     pat: Some(token),
                 })
                 .await?;
-            let body = serde_json::to_value(result)
-                .expect("trigger result serialization cannot fail");
+            let body = serialize_json_value(&result)?;
             Ok(ServerlessResponse::ok(body))
         }
         "/collector/trigger/event"
@@ -253,4 +257,26 @@ where
         return Err(ApiError::bad_request("tenant_id is required"));
     }
     listener(event.tenant_id.clone(), event.listener.clone()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailingSerialize;
+
+    impl Serialize for FailingSerialize {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("boom"))
+        }
+    }
+
+    #[test]
+    fn serialize_json_value_reports_errors() {
+        let error = serialize_json_value(&FailingSerialize).unwrap_err();
+        assert!(error.message.contains("serialization failed"));
+    }
 }

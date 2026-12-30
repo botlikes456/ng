@@ -16,10 +16,6 @@ use crate::runtime::KernelRuntime;
 use crate::runtime::context::{PipelineRunContext, PipelineRunOutput};
 use ng_model::{MonitorLogStage, MonitorLogStatus, MonitorLogUnit, PipelineMonitorLog, Value};
 
-fn stage_units_mut(log: &mut MonitorLogStage) -> &mut Vec<MonitorLogUnit> {
-    log.units.as_mut().expect("units initialized")
-}
-
 pub async fn run_pipeline(
     runtime: Arc<KernelRuntime>,
     compiled: Arc<CompiledPipeline>,
@@ -64,6 +60,7 @@ pub async fn run_pipeline(
         Ok(true) => {
             monitor_log.prerequisite = Some(true);
             let mut all_success = true;
+            let mut stage_logs = Vec::new();
             for stage in &compiled.stages {
                 let (stage_log, success, updated_variables) = run_stage(
                     &runtime,
@@ -76,16 +73,13 @@ pub async fn run_pipeline(
                 )
                 .await;
                 variables = updated_variables;
-                monitor_log
-                    .stages
-                    .as_mut()
-                    .expect("stages initialized")
-                    .push(stage_log);
+                stage_logs.push(stage_log);
                 if !success {
                     all_success = false;
                     break;
                 }
             }
+            monitor_log.stages = Some(stage_logs);
             monitor_log.status = Some(if all_success {
                 MonitorLogStatus::Done
             } else {
@@ -141,8 +135,9 @@ async fn run_stage(
         Ok(true) => {
             log.prerequisite = Some(true);
             let mut all_success = true;
+            let mut unit_logs = Vec::new();
             for unit in &stage.units {
-                let (unit_logs, unit_success, updated_variables) = run_unit(
+                let (result_unit_logs, unit_success, updated_variables) = run_unit(
                     runtime,
                     unit.clone(),
                     data_context.clone(),
@@ -153,12 +148,13 @@ async fn run_stage(
                 )
                 .await;
                 variables = updated_variables;
-                stage_units_mut(&mut log).extend(unit_logs);
+                unit_logs.extend(result_unit_logs);
                 if !unit_success {
                     all_success = false;
                     break;
                 }
             }
+            log.units = Some(unit_logs);
             success = all_success;
             log.status = Some(if all_success {
                 MonitorLogStatus::Done

@@ -265,8 +265,7 @@ pub fn compile_action(
                 on: None,
                 value: message.clone(),
             };
-            let message = ng_data_kernel::storage_bridge::compile_parameter(&message_parameter, ctx)
-                .expect("alarm message constant parameter compiles");
+            let message = ng_data_kernel::storage_bridge::compile_parameter(&message_parameter, ctx)?;
             Ok(CompiledAction::Alarm {
                 action_id,
                 defined_as,

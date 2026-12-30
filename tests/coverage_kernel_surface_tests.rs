@@ -2220,7 +2220,7 @@ fn agent_conversion_helpers_cover_all_branches() {
     assert!(actions[4].get("topicName").is_none());
     assert_eq!(actions[5]["by"]["filters"][0]["left"]["topicName"], "orders_out");
 
-    let yaml = dump_agent_pipeline_view_yaml(&view);
+    let yaml = dump_agent_pipeline_view_yaml(&view).unwrap();
     assert!(yaml.contains("sourceTopicName: orders"));
     assert!(yaml.contains("on:"));
 

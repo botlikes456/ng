@@ -24,6 +24,7 @@ tracing = { workspace = true }
 ng-data-kernel = { path = "../ng-data-kernel" }
 ng-model = { path = "../ng-model" }
 ng-storage = { path = "../ng-storage" }
+parking_lot = { workspace = true }
 
 [dev-dependencies]
 bigdecimal = { workspace = true }

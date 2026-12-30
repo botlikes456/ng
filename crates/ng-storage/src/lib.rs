@@ -18,7 +18,9 @@ pub use criteria::{
     Literal,
 };
 pub use error::{ConstraintKind, StorageError};
-pub use eval::{compare_values, evaluate_condition, evaluate_criteria, evaluate_literal};
+pub use eval::{
+    compare_ordering, compare_values, evaluate_condition, evaluate_criteria, evaluate_literal,
+};
 pub use factory::{StorageConfig, StorageFactory, StorageRegistry};
 pub use ops::{Storage, StorageOps, StorageSession, require_lock_capability};
 pub use pager::{Pageable, compute_page, page_offset};

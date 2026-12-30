@@ -81,12 +81,8 @@ impl TopicShaper {
             super::topic_schema::TopicSchemaKind::Raw => {
                 if self.is_synonym() {
                     let mut row = Row::new();
-                    for factor in self.schema.column_factors() {
-                        let column = self
-                            .schema
-                            .column_for_factor(&factor.name)
-                            .expect("column factor always maps to a column");
-                            self.serialize_factor(data, factor.name.trim(), column, &mut row);
+                    for (factor, _, column) in self.schema.column_factor_entries() {
+                        self.serialize_factor(data, factor.name.trim(), column, &mut row);
                     }
                     row
                 } else {
@@ -95,12 +91,8 @@ impl TopicShaper {
                         RAW_DATA_COLUMN.to_string(),
                         data.get(RAW_DATA_COLUMN).cloned().unwrap_or(Value::Null),
                     );
-                    for factor in self.schema.column_factors() {
-                        let column = self
-                            .schema
-                            .column_for_factor(&factor.name)
-                            .expect("column factor always maps to a column");
-                            self.serialize_factor(data, factor.name.trim(), column, &mut row);
+                    for (factor, _, column) in self.schema.column_factor_entries() {
+                        self.serialize_factor(data, factor.name.trim(), column, &mut row);
                     }
                     row
                 }
@@ -124,12 +116,8 @@ impl TopicShaper {
                     }
                     row
                 };
-                for factor in self.schema.column_factors() {
-                    let column = self
-                        .schema
-                        .column_for_factor(&factor.name)
-                        .expect("column factor always maps to a column");
-                        self.serialize_factor(data, factor.name.trim(), column, &mut row);
+                for (factor, _, column) in self.schema.column_factor_entries() {
+                    self.serialize_factor(data, factor.name.trim(), column, &mut row);
                 }
                 row
             }
@@ -142,15 +130,11 @@ impl TopicShaper {
             super::topic_schema::TopicSchemaKind::Raw => {
                 if self.is_synonym() {
                     let mut temp = Row::new();
-                    for factor in self.schema.column_factors() {
-                        let column = self
-                            .schema
-                            .column_for_factor(&factor.name)
-                            .expect("column factor always maps to a column");
-                            temp.insert(
-                                factor.name.trim().to_string(),
-                                row.get(column).cloned().unwrap_or(Value::Null),
-                            );
+                    for (factor, _, column) in self.schema.column_factor_entries() {
+                        temp.insert(
+                            factor.name.trim().to_string(),
+                            row.get(column).cloned().unwrap_or(Value::Null),
+                        );
                     }
                     let mut data = Row::new();
                     for (name, value) in &temp {
@@ -171,12 +155,8 @@ impl TopicShaper {
                         RAW_DATA_COLUMN.to_string(),
                         row.get(RAW_DATA_COLUMN).cloned().unwrap_or(Value::Null),
                     );
-                    for factor in self.schema.column_factors() {
-                        let column = self
-                            .schema
-                            .column_for_factor(&factor.name)
-                            .expect("column factor always maps to a column");
-                            self.deserialize_column(row, column, factor.name.trim(), &mut data);
+                    for (factor, _, column) in self.schema.column_factor_entries() {
+                        self.deserialize_column(row, column, factor.name.trim(), &mut data);
                     }
                     data
                 }
@@ -200,12 +180,8 @@ impl TopicShaper {
                     }
                     data
                 };
-                for factor in self.schema.column_factors() {
-                    let column = self
-                        .schema
-                        .column_for_factor(&factor.name)
-                        .expect("column factor always maps to a column");
-                        self.deserialize_column(row, column, factor.name.trim(), &mut data);
+                for (factor, _, column) in self.schema.column_factor_entries() {
+                    self.deserialize_column(row, column, factor.name.trim(), &mut data);
                 }
                 data
             }

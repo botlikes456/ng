@@ -95,7 +95,7 @@ impl PipelineService {
         pipeline.created_by = ctx.principal.actor_id();
         pipeline.last_modified_at = Some(now);
         pipeline.last_modified_by = ctx.principal.actor_id();
-        let row = serialize_pipeline(pipeline);
+        let row = serialize_pipeline(pipeline)?;
         self.storage.insert(&self.table, &row).await?;
         self.cache.put(pipeline.clone());
         Ok(pipeline.clone())
@@ -139,7 +139,7 @@ impl PipelineService {
         pipeline.last_modified_at = Some(now);
         pipeline.last_modified_by = ctx.principal.actor_id();
         pipeline.version = existing.version + 1;
-        let mut values = serialize_pipeline(pipeline);
+        let mut values = serialize_pipeline(pipeline)?;
         values.shift_remove("pipeline_id");
         let criteria = Criteria::new(vec![
             Condition::Expr(Expr::column_equals(
@@ -454,14 +454,14 @@ impl PipelineService {
     }
 }
 
-fn enum_to_value<T: serde::Serialize>(value: &T) -> Value {
-    match serde_json::to_value(value).expect("model enum serialization cannot fail") {
-        serde_json::Value::String(text) => Value::String(text),
-        other => Value::from_json(other),
+fn enum_to_value<T: serde::Serialize>(value: &T) -> Result<Value, DataError> {
+    match serde_json::to_value(value).map_err(|error| DataError::invalid_data(error.to_string()))? {
+        serde_json::Value::String(text) => Ok(Value::String(text)),
+        other => Ok(Value::from_json(other)),
     }
 }
 
-pub fn serialize_pipeline(pipeline: &Pipeline) -> Row {
+pub fn serialize_pipeline(pipeline: &Pipeline) -> Result<Row, DataError> {
     let mut row = Row::new();
     row.insert(
         "pipeline_id".to_string(),
@@ -473,7 +473,7 @@ pub fn serialize_pipeline(pipeline: &Pipeline) -> Row {
     );
     row.insert("name".to_string(), Value::String(pipeline.name.clone()));
     let trigger_type = match pipeline.trigger_type {
-        Some(trigger_type) => enum_to_value(&trigger_type),
+        Some(trigger_type) => enum_to_value(&trigger_type)?,
         None => Value::String(String::new()),
     };
     row.insert("type".to_string(), trigger_type);
@@ -481,8 +481,8 @@ pub fn serialize_pipeline(pipeline: &Pipeline) -> Row {
         "prerequisite_enabled".to_string(),
         Value::Bool(pipeline.conditional),
     );
-    row.insert("prerequisite_on".to_string(), to_json_value(&pipeline.on));
-    row.insert("stages".to_string(), to_json_value(&pipeline.stages));
+    row.insert("prerequisite_on".to_string(), to_json_value(&pipeline.on)?);
+    row.insert("stages".to_string(), to_json_value(&pipeline.stages)?);
     row.insert(
         "enabled".to_string(),
         pipeline.enabled.map(Value::Bool).unwrap_or(Value::Null),
@@ -526,13 +526,13 @@ pub fn serialize_pipeline(pipeline: &Pipeline) -> Row {
             .unwrap_or(Value::Null),
     );
     row.insert("version".to_string(), Value::Int(pipeline.version));
-    row
+    Ok(row)
 }
 
-fn to_json_value<T: serde::Serialize>(value: &T) -> Value {
-    match serde_json::to_value(value).expect("pipeline fields are always serializable") {
-        serde_json::Value::Null => Value::Null,
-        other => Value::from_json(other),
+fn to_json_value<T: serde::Serialize>(value: &T) -> Result<Value, DataError> {
+    match serde_json::to_value(value).map_err(|error| DataError::invalid_data(error.to_string()))? {
+        serde_json::Value::Null => Ok(Value::Null),
+        other => Ok(Value::from_json(other)),
     }
 }
 
@@ -588,9 +588,21 @@ mod tests {
     use chrono::NaiveDate;
     use ng_model::{ParameterJoint, PipelineUnit};
 
+    struct BadSerialize;
+
+    impl serde::Serialize for BadSerialize {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("cannot serialize"))
+        }
+    }
+
     enum ProbeSerialize {
         Text,
         Number,
+        Error,
     }
 
     impl serde::Serialize for ProbeSerialize {
@@ -601,6 +613,7 @@ mod tests {
             match self {
                 Self::Text => serializer.serialize_str("probe"),
                 Self::Number => serializer.serialize_u32(7),
+                Self::Error => Err(serde::ser::Error::custom("probe error")),
             }
         }
     }
@@ -615,7 +628,7 @@ mod tests {
     #[test]
     fn serialize_pipeline_writes_all_columns_for_default_and_populated_values() {
         let default_pipeline = Pipeline::default();
-        let row = serialize_pipeline(&default_pipeline);
+        let row = serialize_pipeline(&default_pipeline).unwrap();
         assert_eq!(row["pipeline_id"], Value::String(String::new()));
         assert_eq!(row["topic_id"], Value::String(String::new()));
         assert_eq!(row["name"], Value::String(String::new()));
@@ -659,7 +672,7 @@ mod tests {
             last_modified_by: Some("modifier".to_string()),
             version: 4,
         };
-        let row = serialize_pipeline(&pipeline);
+        let row = serialize_pipeline(&pipeline).unwrap();
         assert_eq!(row["pipeline_id"], Value::String("p-1".into()));
         assert_eq!(row["topic_id"], Value::String("t-1".into()));
         assert_eq!(row["name"], Value::String("nightly".into()));
@@ -723,25 +736,36 @@ mod tests {
     #[test]
     fn serialization_helpers_convert_enum_and_errors() {
         assert_eq!(
-            enum_to_value(&PipelineTriggerType::Insert),
+            enum_to_value(&PipelineTriggerType::Insert).unwrap(),
             Value::String("insert".into())
         );
         assert_eq!(
-            enum_to_value(&PipelineTriggerType::Delete),
+            enum_to_value(&PipelineTriggerType::Delete).unwrap(),
             Value::String("delete".into())
         );
-        assert_eq!(enum_to_value(&5u32), Value::Int(5));
+        assert_eq!(enum_to_value(&5u32).unwrap(), Value::Int(5));
         assert_eq!(
-            enum_to_value(&ProbeSerialize::Text),
+            enum_to_value(&ProbeSerialize::Text).unwrap(),
             Value::String("probe".into())
         );
         assert_eq!(
-            enum_to_value(&ProbeSerialize::Number),
+            enum_to_value(&ProbeSerialize::Number).unwrap(),
             Value::Int(7)
         );
-        assert_eq!(to_json_value(&Option::<u32>::None), Value::Null);
-        assert_eq!(to_json_value(&5u32), Value::Int(5));
-        assert_eq!(to_json_value(&"text"), Value::String("text".into()));
+        assert!(
+            enum_to_value(&ProbeSerialize::Error)
+                .unwrap_err()
+                .to_string()
+                .contains("probe error")
+        );
+        assert!(enum_to_value(&BadSerialize).unwrap_err().to_string().contains("cannot serialize"));
+        assert_eq!(to_json_value(&Option::<u32>::None).unwrap(), Value::Null);
+        assert_eq!(to_json_value(&5u32).unwrap(), Value::Int(5));
+        assert_eq!(
+            to_json_value(&"text").unwrap(),
+            Value::String("text".into())
+        );
+        assert!(to_json_value(&BadSerialize).unwrap_err().to_string().contains("cannot serialize"));
     }
     struct FailAfterIds {
         calls: std::sync::atomic::AtomicUsize,

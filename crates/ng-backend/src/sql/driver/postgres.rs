@@ -196,7 +196,8 @@ fn decode_numeric(raw: &[u8]) -> PgResult<BigDecimal> {
         fractional.truncate(scale);
         result.push_str(&fractional);
     }
-    let value = BigDecimal::from_str(&result).expect("constructed numeric text is valid");
+    let value = BigDecimal::from_str(&result)
+        .map_err(Box::<dyn StdError + Sync + Send>::from)?;
     Ok(value)
 }
 
@@ -367,45 +368,67 @@ fn convert_row(row: &tokio_postgres::Row) -> Result<Row, StorageError> {
         let name = column.name().to_string();
         let type_name = column.type_().name();
         let value = match type_name {
-            "bool" => row.get::<usize, Option<bool>>(index)
+            "bool" => row
+                .try_get::<usize, Option<bool>>(index)
+                .map_err(map_pg_error)?
                 .map(Value::Bool)
                 .unwrap_or(Value::Null),
-            "int2" => row.get::<usize, Option<i16>>(index)
+            "int2" => row
+                .try_get::<usize, Option<i16>>(index)
+                .map_err(map_pg_error)?
                 .map(|value| Value::Int(value as i64))
                 .unwrap_or(Value::Null),
-            "int4" => row.get::<usize, Option<i32>>(index)
+            "int4" => row
+                .try_get::<usize, Option<i32>>(index)
+                .map_err(map_pg_error)?
                 .map(|value| Value::Int(value as i64))
                 .unwrap_or(Value::Null),
-            "int8" => row.get::<usize, Option<i64>>(index)
+            "int8" => row
+                .try_get::<usize, Option<i64>>(index)
+                .map_err(map_pg_error)?
                 .map(Value::Int)
                 .unwrap_or(Value::Null),
-            "float4" => row.get::<usize, Option<f32>>(index)
+            "float4" => row
+                .try_get::<usize, Option<f32>>(index)
+                .map_err(map_pg_error)?
                 .map(|value| {
                     BigDecimal::from_str(&value.to_string())
                         .map(Value::Decimal)
                         .unwrap_or_else(|_| Value::String(value.to_string()))
                 })
                 .unwrap_or(Value::Null),
-            "float8" => row.get::<usize, Option<f64>>(index)
+            "float8" => row
+                .try_get::<usize, Option<f64>>(index)
+                .map_err(map_pg_error)?
                 .map(|value| {
                     BigDecimal::from_str(&value.to_string())
                         .map(Value::Decimal)
                         .unwrap_or_else(|_| Value::String(value.to_string()))
                 })
                 .unwrap_or(Value::Null),
-            "numeric" => row.get::<usize, Option<PgDecimal>>(index)
+            "numeric" => row
+                .try_get::<usize, Option<PgDecimal>>(index)
+                .map_err(map_pg_error)?
                 .map(|value| Value::Decimal(value.0))
                 .unwrap_or(Value::Null),
-            "date" => row.get::<usize, Option<NaiveDate>>(index)
+            "date" => row
+                .try_get::<usize, Option<NaiveDate>>(index)
+                .map_err(map_pg_error)?
                 .map(Value::Date)
                 .unwrap_or(Value::Null),
-            "time" => row.get::<usize, Option<NaiveTime>>(index)
+            "time" => row
+                .try_get::<usize, Option<NaiveTime>>(index)
+                .map_err(map_pg_error)?
                 .map(Value::Time)
                 .unwrap_or(Value::Null),
-            "timestamp" => row.get::<usize, Option<NaiveDateTime>>(index)
+            "timestamp" => row
+                .try_get::<usize, Option<NaiveDateTime>>(index)
+                .map_err(map_pg_error)?
                 .map(Value::DateTime)
                 .unwrap_or(Value::Null),
-            "json" | "jsonb" => row.get::<usize, Option<Json<serde_json::Value>>>(index)
+            "json" | "jsonb" => row
+                .try_get::<usize, Option<Json<serde_json::Value>>>(index)
+                .map_err(map_pg_error)?
                 .map(|value| Value::from_json(value.0))
                 .unwrap_or(Value::Null),
             _ => row
@@ -457,6 +480,14 @@ async fn execute_many_with(
         execute_with(client, statement).await?;
     }
     Ok(())
+}
+
+fn map_pool_build_error(error: deadpool_postgres::BuildError) -> StorageError {
+    StorageError::backend(
+        BackendKind::PostgreSql,
+        format!("failed to build postgres pool: {error}"),
+        false,
+    )
 }
 
 pub(crate) struct PgExecutor {
@@ -514,7 +545,7 @@ impl PgExecutor {
         let pool = deadpool_postgres::Pool::builder(manager)
             .max_size(max_size)
             .build()
-            .expect("postgres pool has no timeouts and cannot fail to build");
+            .map_err(map_pool_build_error)?;
         Ok(Self { pool, pg_config })
     }
 }
@@ -1357,6 +1388,23 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         drop(session);
+    }
+
+    #[test]
+    fn pool_build_error_maps_to_backend_error() {
+        let error = map_pool_build_error(deadpool_postgres::BuildError::NoRuntimeSpecified);
+        assert!(matches!(
+            error,
+            StorageError::Backend {
+                backend: BackendKind::PostgreSql,
+                code: None,
+                retryable: false,
+                ..
+            }
+        ));
+        assert!(error
+            .to_string()
+            .contains("failed to build postgres pool"));
     }
 
     #[tokio::test]

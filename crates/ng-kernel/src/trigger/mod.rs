@@ -1,4 +1,6 @@
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, Weak};
+
+use parking_lot::RwLock;
 
 use async_trait::async_trait;
 
@@ -84,17 +86,14 @@ impl TriggerPortSlot {
     }
 
     pub fn bind(&self, port: Arc<dyn TriggerPort>) {
-        *self.port.write().expect("trigger port slot lock poisoned") = Some(Arc::downgrade(&port));
+        *self.port.write() = Some(Arc::downgrade(&port));
     }
 }
 
 #[async_trait]
 impl TriggerPort for TriggerPortSlot {
     async fn trigger(&self, request: TriggerRequest) -> Result<TriggerOutcome, KernelError> {
-        let port = self
-            .port
-            .read()
-            .expect("trigger port slot lock poisoned")
+        let port = self.port.read()
             .as_ref()
             .and_then(|weak| weak.upgrade())
             .ok_or_else(|| KernelError::runtime("trigger port is not bound"))?;

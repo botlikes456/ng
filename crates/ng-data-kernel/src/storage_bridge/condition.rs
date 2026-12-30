@@ -603,8 +603,7 @@ fn compile_storage_variable(
 ) -> Result<Option<StorageOperand>, DataError> {
     if variable == "&now" {
         let now_parameter = Parameter::constant("{&now}");
-        let compiled = compile_parameter(&now_parameter, lookup)
-            .expect("built-in now parameter is always compilable");
+        let compiled = compile_parameter(&now_parameter, lookup)?;
         return Ok(Some(StorageOperand::Memory(compiled)));
     }
     for function_name in ["&yearDiff", "&monthDiff", "&dayDiff"] {
@@ -676,8 +675,7 @@ fn compile_storage_function_argument(
 ) -> Result<StorageOperand, DataError> {
     if argument == "&now" {
         let now_parameter = Parameter::constant("{&now}");
-        let compiled = compile_parameter(&now_parameter, lookup)
-            .expect("built-in now parameter is always compilable");
+        let compiled = compile_parameter(&now_parameter, lookup)?;
         return Ok(StorageOperand::Memory(compiled));
     }
     if let Some(name) = argument.strip_prefix('&') {

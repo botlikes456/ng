@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use super::fifo::{Cache, CacheError, CacheHandle, CacheOptions, CacheOptionsPatch};
 
@@ -63,12 +65,12 @@ impl CacheManager {
         }
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, HashMap<String, ManagerEntry>> {
-        self.entries.read().expect("cache manager lock poisoned")
+    fn read(&self) -> parking_lot::RwLockReadGuard<'_, HashMap<String, ManagerEntry>> {
+        self.entries.read()
     }
 
-    fn write(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<String, ManagerEntry>> {
-        self.entries.write().expect("cache manager lock poisoned")
+    fn write(&self) -> parking_lot::RwLockWriteGuard<'_, HashMap<String, ManagerEntry>> {
+        self.entries.write()
     }
 
     /// Replaces all named cache definitions with pending configurations.

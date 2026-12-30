@@ -1,7 +1,9 @@
 pub mod builtin;
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use async_trait::async_trait;
 
@@ -77,9 +79,7 @@ impl ExternalWriterRegistry {
     }
 
     pub fn register_factory(&self, factory: Arc<dyn ExternalWriterFactory>) {
-        self.factories
-            .write()
-            .expect("writer registry lock poisoned")
+        self.factories.write()
             .insert(factory.writer_type().to_string(), factory);
     }
 
@@ -88,10 +88,7 @@ impl ExternalWriterRegistry {
         writer_type: &str,
         config: &ExternalWriterConfig,
     ) -> Result<Arc<dyn ExternalWriter>, KernelError> {
-        let factory = self
-            .factories
-            .read()
-            .expect("writer registry lock poisoned")
+        let factory = self.factories.read()
             .get(writer_type)
             .cloned()
             .ok_or_else(|| {
@@ -107,9 +104,7 @@ impl ExternalWriterRegistry {
         writer_id: impl Into<ExternalWriterId>,
         writer: Arc<dyn ExternalWriter>,
     ) {
-        self.writers
-            .write()
-            .expect("writer registry lock poisoned")
+        self.writers.write()
             .insert(
                 writer_id.into(),
                 RegisteredWriter {
@@ -121,9 +116,7 @@ impl ExternalWriterRegistry {
     }
 
     pub fn register_record(&self, record: &ExternalWriterRecord, writer: Arc<dyn ExternalWriter>) {
-        self.writers
-            .write()
-            .expect("writer registry lock poisoned")
+        self.writers.write()
             .insert(
                 record.writer_id.clone(),
                 RegisteredWriter {
@@ -135,17 +128,13 @@ impl ExternalWriterRegistry {
     }
 
     pub fn find_writer(&self, writer_id: &ExternalWriterId) -> Option<RegisteredWriter> {
-        self.writers
-            .read()
-            .expect("writer registry lock poisoned")
+        self.writers.read()
             .get(writer_id)
             .cloned()
     }
 
     pub fn has_writer(&self, writer_id: &ExternalWriterId) -> bool {
-        self.writers
-            .read()
-            .expect("writer registry lock poisoned")
+        self.writers.read()
             .contains_key(writer_id)
     }
 }

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use async_trait::async_trait;
 
@@ -37,6 +39,16 @@ impl Default for EncryptionService {
     }
 }
 
+fn register_masker<M: Encryptor + 'static>(
+    encryptors: &mut HashMap<String, Arc<dyn Encryptor>>,
+    result: Result<M, DataError>,
+) {
+    if let Ok(masker) = result {
+        let method = masker.key_type().to_string();
+        encryptors.insert(method, Arc::new(masker));
+    }
+}
+
 impl EncryptionService {
     pub fn with_keys(
         key_store: Option<Arc<dyn KeyStoreLookup>>,
@@ -53,34 +65,13 @@ impl EncryptionService {
         register("MD5", Arc::new(Md5Encryptor));
         register("SHA256", Arc::new(Sha256Encryptor));
         register("MASK-MAIL", Arc::new(MailMasker));
-        register(
-            "MASK-CENTER-3",
-            Arc::new(CenterMasker::new(3).expect("constant mask size is valid")),
-        );
-        register(
-            "MASK-CENTER-5",
-            Arc::new(CenterMasker::new(5).expect("constant mask size is valid")),
-        );
-        register(
-            "MASK-LAST-3",
-            Arc::new(LastMasker::new(3).expect("constant mask size is valid")),
-        );
-        register(
-            "MASK-LAST-6",
-            Arc::new(LastMasker::new(6).expect("constant mask size is valid")),
-        );
-        register(
-            "MASK-MONTH-DAY",
-            Arc::new(DateMasker::new(true, true).expect("constant masker is valid")),
-        );
-        register(
-            "MASK-MONTH",
-            Arc::new(DateMasker::new(true, false).expect("constant masker is valid")),
-        );
-        register(
-            "MASK-DAY",
-            Arc::new(DateMasker::new(false, true).expect("constant masker is valid")),
-        );
+        register_masker(&mut encryptors, CenterMasker::new(3));
+        register_masker(&mut encryptors, CenterMasker::new(5));
+        register_masker(&mut encryptors, LastMasker::new(3));
+        register_masker(&mut encryptors, LastMasker::new(6));
+        register_masker(&mut encryptors, DateMasker::new(true, true));
+        register_masker(&mut encryptors, DateMasker::new(true, false));
+        register_masker(&mut encryptors, DateMasker::new(false, true));
         Self {
             key_store,
             encryptors,
@@ -94,10 +85,7 @@ impl EncryptionService {
 
     pub fn invalidate_tenant(&self, tenant_id: &TenantId) {
         let prefix = format!("{tenant_id}:");
-        let mut resolved = self
-            .resolved
-            .write()
-            .expect("encryption cache lock poisoned");
+        let mut resolved = self.resolved.write();
         resolved.retain(|key, _| !key.starts_with(&prefix));
     }
 
@@ -112,10 +100,7 @@ impl EncryptionService {
             ));
         }
         let cache_key = format!("{}:{}", principal.tenant_id, method.as_str());
-        if let Some(found) = self
-            .resolved
-            .read()
-            .expect("encryption cache lock poisoned")
+        if let Some(found) = self.resolved.read()
             .get(&cache_key)
             .cloned()
         {
@@ -144,9 +129,7 @@ impl EncryptionService {
         } else {
             base
         };
-        self.resolved
-            .write()
-            .expect("encryption cache lock poisoned")
+        self.resolved.write()
             .insert(cache_key, resolved.clone());
         Ok(resolved)
     }
@@ -218,7 +201,7 @@ mod tests {
         }
 
         fn set_response(&self, response: Result<Option<KeyStore>, DataError>) {
-            *self.response.write().unwrap() = response;
+            *self.response.write() = response;
         }
 
         fn calls(&self) -> usize {
@@ -236,9 +219,8 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.queries
                 .write()
-                .unwrap()
                 .push((key_type.to_string(), tenant_id.to_string()));
-            self.response.read().unwrap().clone()
+            self.response.read().clone()
         }
     }
 
@@ -323,7 +305,7 @@ mod tests {
         assert_eq!(fake.calls(), 2);
         assert!(!Arc::ptr_eq(&first, &other_tenant));
 
-        let queries = fake.queries.read().unwrap().clone();
+        let queries = fake.queries.read().clone();
         assert_eq!(
             queries,
             vec![
@@ -502,6 +484,15 @@ mod tests {
             value
         );
     }
+    #[test]
+    fn register_masker_skips_invalid_maskers_and_keeps_valid_ones() {
+        let mut encryptors: HashMap<String, Arc<dyn Encryptor>> = HashMap::new();
+        register_masker(&mut encryptors, CenterMasker::new(0));
+        register_masker(&mut encryptors, CenterMasker::new(3));
+        assert!(encryptors.contains_key("MASK-CENTER-3"));
+        assert!(!encryptors.contains_key("MASK-CENTER-0"));
+    }
+
     #[tokio::test]
     async fn resolve_methods_and_value_helpers_propagate_resolve_errors() {
         let service = EncryptionService::with_keys(None, "short", "short");

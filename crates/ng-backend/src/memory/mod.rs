@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
+
+use parking_lot::{Mutex, RwLock};
 
 use async_trait::async_trait;
 use bigdecimal::Zero;
@@ -83,12 +85,12 @@ impl MemoryStorage {
         ])
     }
 
-    fn read_store(&self) -> std::sync::RwLockReadGuard<'_, MemoryStore> {
-        self.store.read().expect("memory store lock poisoned")
+    fn read_store(&self) -> parking_lot::RwLockReadGuard<'_, MemoryStore> {
+        self.store.read()
     }
 
-    fn write_store(&self) -> std::sync::RwLockWriteGuard<'_, MemoryStore> {
-        self.store.write().expect("memory store lock poisoned")
+    fn write_store(&self) -> parking_lot::RwLockWriteGuard<'_, MemoryStore> {
+        self.store.write()
     }
 }
 
@@ -161,8 +163,7 @@ fn aggregate_values(
                     continue;
                 }
                 if let Some(current) = &selected {
-                    let ordering = ng_storage::compare_values(&value, current)
-                        .expect("compare_values is infallible");
+                    let ordering = ng_storage::compare_ordering(&value, current);
                     let replace = if aggregate == Aggregate::Max {
                         ordering == std::cmp::Ordering::Greater
                     } else {
@@ -265,8 +266,7 @@ fn sort_rows(mut rows: Vec<Row>, request: &FindRequest) -> Vec<Row> {
         for sort in &request.sort {
             let left_value = left.get(&sort.column).cloned().unwrap_or(Value::Null);
             let right_value = right.get(&sort.column).cloned().unwrap_or(Value::Null);
-            let ordering = ng_storage::compare_values(&left_value, &right_value)
-                .unwrap_or(std::cmp::Ordering::Equal);
+            let ordering = ng_storage::compare_ordering(&left_value, &right_value);
             if ordering != std::cmp::Ordering::Equal {
                 return match sort.direction {
                     ng_storage::SortDirection::Asc => ordering,
@@ -754,14 +754,14 @@ impl Storage for MemoryStorage {
 #[async_trait]
 impl StorageOps for MemorySession {
     async fn find(&self, request: &FindRequest) -> Result<Vec<Row>, StorageError> {
-        let snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let snapshot = self.snapshot.lock();
         query_rows(&snapshot, request)
     }
 
     async fn find_one(&self, request: &FindRequest) -> Result<Option<Row>, StorageError> {
         let mut request = request.clone();
         request.limit = Some(request.limit.unwrap_or(2).min(2));
-        let snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let snapshot = self.snapshot.lock();
         let rows = query_rows(&snapshot, &request)?;
         match rows.len() {
             0 => Ok(None),
@@ -774,12 +774,12 @@ impl StorageOps for MemorySession {
     }
 
     async fn page(&self, request: &PageRequest) -> Result<Page<Row>, StorageError> {
-        let snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let snapshot = self.snapshot.lock();
         page_rows(&snapshot, request)
     }
 
     async fn count(&self, request: &CountRequest) -> Result<u64, StorageError> {
-        let snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let snapshot = self.snapshot.lock();
         count_rows(&snapshot, request)
     }
 
@@ -795,27 +795,27 @@ impl StorageOps for MemorySession {
             lock: None,
             hints: Vec::new(),
         };
-        let snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let snapshot = self.snapshot.lock();
         Ok(!query_rows(&snapshot, &request)?.is_empty())
     }
 
     async fn insert(&self, table: &TableRef, row: &Row) -> Result<(), StorageError> {
-        let mut snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let mut snapshot = self.snapshot.lock();
         insert_row(&mut snapshot, table, row)
     }
 
     async fn insert_many(&self, table: &TableRef, rows: &[Row]) -> Result<u64, StorageError> {
-        let mut snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let mut snapshot = self.snapshot.lock();
         insert_rows(&mut snapshot, table, rows)
     }
 
     async fn update(&self, request: &UpdateRequest) -> Result<u64, StorageError> {
-        let mut snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let mut snapshot = self.snapshot.lock();
         update_rows(&mut snapshot, request)
     }
 
     async fn delete(&self, request: &DeleteRequest) -> Result<u64, StorageError> {
-        let mut snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let mut snapshot = self.snapshot.lock();
         delete_rows(&mut snapshot, request)
     }
 }
@@ -823,23 +823,17 @@ impl StorageOps for MemorySession {
 #[async_trait]
 impl StorageSession for MemorySession {
     async fn commit(&mut self) -> Result<(), StorageError> {
-        let snapshot = self
-            .snapshot
-            .lock()
-            .expect("memory session lock poisoned")
+        let snapshot = self.snapshot.lock()
             .clone();
-        let mut store = self.base.write().expect("memory store lock poisoned");
+        let mut store = self.base.write();
         *store = snapshot;
         Ok(())
     }
 
     async fn rollback(&mut self) -> Result<(), StorageError> {
-        let base = self
-            .base
-            .read()
-            .expect("memory store lock poisoned")
+        let base = self.base.read()
             .clone();
-        let mut snapshot = self.snapshot.lock().expect("memory session lock poisoned");
+        let mut snapshot = self.snapshot.lock();
         *snapshot = base;
         Ok(())
     }

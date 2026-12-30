@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::Mutex;
+use parking_lot::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -103,14 +103,14 @@ impl FixedMillisTimeSource {
     }
 
     pub fn advance(&self, millis: i64) {
-        let mut guard = self.millis.lock().expect("millis source lock poisoned");
+        let mut guard = self.millis.lock();
         *guard += millis;
     }
 }
 
 impl MillisTimeSource for FixedMillisTimeSource {
     fn now_millis(&self) -> i64 {
-        *self.millis.lock().expect("millis source lock poisoned")
+        *self.millis.lock()
     }
 }
 
@@ -140,14 +140,22 @@ impl SnowflakeIdGenerator {
                 "worker id[{worker_id}] must be between 0 and {MAX_WORKER_ID}"
             )));
         }
-        Ok(Self {
+        Ok(Self::with_validated_worker(worker_id, source))
+    }
+
+    pub(crate) fn zero_worker() -> Self {
+        Self::with_validated_worker(0, Box::new(SystemMillisTimeSource))
+    }
+
+    fn with_validated_worker(worker_id: i64, source: Box<dyn MillisTimeSource>) -> Self {
+        Self {
             worker_id,
             source,
             state: Mutex::new(SnowflakeState {
                 sequence: 0,
                 last_timestamp: -1,
             }),
-        })
+        }
     }
 
     fn next_millisecond(source: &dyn MillisTimeSource, last_timestamp: i64) -> i64 {
@@ -159,7 +167,7 @@ impl SnowflakeIdGenerator {
     }
 
     fn next_id_sync(&self) -> i64 {
-        let mut state = self.state.lock().expect("snowflake state lock poisoned");
+        let mut state = self.state.lock();
         let mut timestamp = self.source.now_millis();
         if timestamp < state.last_timestamp {
             timestamp = state.last_timestamp;
@@ -203,7 +211,7 @@ impl SequenceIdGenerator {
 #[async_trait]
 impl IdGenerator for SequenceIdGenerator {
     async fn next_id(&self) -> Result<i64, DataError> {
-        let mut guard = self.next.lock().expect("sequence id lock poisoned");
+        let mut guard = self.next.lock();
         let value = *guard;
         *guard += 1;
         Ok(value)

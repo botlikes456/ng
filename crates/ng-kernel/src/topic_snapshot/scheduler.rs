@@ -1,8 +1,11 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
+use serde::{Deserialize, Serialize};
 
 use super::service::TopicSnapshotSchedulerService;
 use crate::error::KernelError;
@@ -11,7 +14,8 @@ use ng_model::{
     TopicSnapshotSchedulerId,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SnapshotJob {
     pub scheduler_id: TopicSnapshotSchedulerId,
     pub version: i64,
@@ -85,31 +89,23 @@ impl TopicSnapshotJobs {
     }
 
     pub fn put_job(&self, job: SnapshotJob) {
-        self.jobs
-            .write()
-            .expect("snapshot jobs lock poisoned")
+        self.jobs.write()
             .insert(job.scheduler_id.clone(), job);
     }
 
     pub fn get_job(&self, scheduler_id: &TopicSnapshotSchedulerId) -> Option<SnapshotJob> {
-        self.jobs
-            .read()
-            .expect("snapshot jobs lock poisoned")
+        self.jobs.read()
             .get(scheduler_id)
             .cloned()
     }
 
     pub fn remove_job(&self, scheduler_id: &TopicSnapshotSchedulerId) -> Option<SnapshotJob> {
-        self.jobs
-            .write()
-            .expect("snapshot jobs lock poisoned")
+        self.jobs.write()
             .remove(scheduler_id)
     }
 
     pub fn clear_jobs(&self) {
-        self.jobs
-            .write()
-            .expect("snapshot jobs lock poisoned")
+        self.jobs.write()
             .clear();
     }
 
@@ -121,14 +117,12 @@ impl TopicSnapshotJobs {
     }
 
     pub fn remove_jobs_but(&self, scheduler_ids: &[TopicSnapshotSchedulerId]) {
-        let mut jobs = self.jobs.write().expect("snapshot jobs lock poisoned");
+        let mut jobs = self.jobs.write();
         jobs.retain(|id, _| scheduler_ids.contains(id));
     }
 
     pub fn all(&self) -> Vec<SnapshotJob> {
-        self.jobs
-            .read()
-            .expect("snapshot jobs lock poisoned")
+        self.jobs.read()
             .values()
             .cloned()
             .collect()
@@ -178,7 +172,7 @@ impl TopicSnapshotSchedulerRuntime {
             loop {
                 ticker.tick().await;
                 if let Err(error) = self.scan().await {
-                    tracing::error!(message = "failed to scan topic snapshot schedulers", %error);
+                    tracing::error!(%error, "failed to scan topic snapshot schedulers");
                 }
             }
         })
@@ -222,6 +216,35 @@ mod tests {
     use super::*;
     use ng_backend::memory::MemoryStorage;
     use std::sync::Arc;
+
+    #[test]
+    fn snapshot_job_serde_round_trip_and_validation() {
+        let job = SnapshotJob {
+            scheduler_id: TopicSnapshotSchedulerId::new("s1"),
+            version: 2,
+            frequency: TopicSnapshotFrequency::Weekly,
+            hour: Some(1),
+            minute: Some(2),
+            weekday: Some("Monday".into()),
+            day: Some("1".into()),
+        };
+        let encoded = serde_json::to_value(&job).unwrap();
+        assert_eq!(encoded["frequency"], "weekly");
+        let decoded: SnapshotJob = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, job);
+        assert!(serde_json::from_value::<SnapshotJob>(serde_json::json!({
+            "schedulerId": "s1",
+            "version": "bad",
+            "frequency": "weekly"
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<SnapshotJob>(serde_json::json!({
+            "schedulerId": "s1",
+            "version": 1,
+            "frequency": "bad"
+        }))
+        .is_err());
+    }
 
     #[tokio::test]
     async fn register_scheduler_handles_disabled_blank_and_valid_schedulers() {

@@ -383,7 +383,7 @@ impl PipelineSurface {
         let existing = service
             .find_previous_data_by_id(data_id, true)
             .await?
-            .expect("find_previous_data_by_id with raise_on_not_found returns data");
+            .unwrap_or_default();
         let unwrapped = self.unwrap_row(&schema, existing).await;
         let trace_id = ctx.ids.next_id().await?.to_string();
         let target_pipeline_id = params.pipeline_id.clone().map(PipelineId::new);
@@ -758,7 +758,7 @@ async fn fetch_pipeline_logs(
     let service =
         PipelineMonitorLogDataService::new(state.topics.clone(), state.resolver.clone(), ctx);
     let page = service.page(&criteria).await?;
-    let mut value = serde_json::to_value(page).expect("log page serialization cannot fail");
+    let mut value = serialize_json(&page)?;
     for log in value
         .get_mut("data")
         .and_then(JsonValue::as_array_mut)
@@ -1058,6 +1058,11 @@ pub fn route_paths() -> Vec<&'static str> {
     ]
 }
 
+fn serialize_json<T: Serialize>(value: &T) -> Result<JsonValue, ApiError> {
+    serde_json::to_value(value)
+        .map_err(|error| ApiError::internal(format!("JSON serialization failed: {error}")))
+}
+
 fn register_snapshot_job(
     snapshot_jobs: &crate::topic_snapshot::TopicSnapshotJobs,
     scheduler: &TopicSnapshotScheduler,
@@ -1074,6 +1079,23 @@ fn register_snapshot_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct FailingSerialize;
+
+    impl Serialize for FailingSerialize {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("boom"))
+        }
+    }
+
+    #[test]
+    fn serialize_json_reports_serialization_errors() {
+        let error = serialize_json(&FailingSerialize).unwrap_err();
+        assert!(error.message.contains("serialization failed"));
+    }
 
     #[test]
     fn register_snapshot_job_skips_disabled_and_incomplete_schedulers() {

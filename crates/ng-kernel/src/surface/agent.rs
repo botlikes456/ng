@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use serde::{Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
 
 use ng_data_kernel::{DataContext, TopicService};
@@ -34,7 +34,7 @@ pub struct AgentPipelineYaml {
 
 fn agent_yaml_string(object: &Map<String, JsonValue>, key: &str) -> Result<String, String> {
     match object.get(key) {
-        None | Some(JsonValue::Null) => Ok(String::new()),
+        None => Ok(String::new()),
         Some(JsonValue::String(value)) => Ok(value.clone()),
         Some(_) => Err(format!("invalid type for field `{key}`")),
     }
@@ -89,6 +89,10 @@ fn parse_agent_pipeline_yaml(value: &JsonValue) -> Result<AgentPipelineYaml, Str
 
 impl AgentPipelineYaml {
     pub fn to_json_value(&self) -> JsonValue {
+        JsonValue::Object(self.to_json_map())
+    }
+
+    pub fn to_json_map(&self) -> Map<String, JsonValue> {
         let mut map = Map::new();
         map.insert("name".to_string(), JsonValue::String(self.name.clone()));
         map.insert(
@@ -113,11 +117,49 @@ impl AgentPipelineYaml {
         if let Some(stages) = &self.stages {
             map.insert("stages".to_string(), JsonValue::Array(stages.clone()));
         }
-        JsonValue::Object(map)
+        map
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+impl Serialize for AgentPipelineYaml {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.to_json_value().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentPipelineYaml {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = JsonValue::deserialize(deserializer)?;
+        parse_agent_pipeline_yaml(&value).map_err(serde::de::Error::custom)
+    }
+}
+
+fn serialize_json<T: Serialize>(value: &T) -> Result<JsonValue, ApiError> {
+    serde_json::to_value(value)
+        .map_err(|error| ApiError::internal(format!("JSON serialization failed: {error}")))
+}
+
+fn serialize_yaml<T: Serialize>(value: &T) -> Result<String, ApiError> {
+    serde_yaml::to_string(value)
+        .map_err(|error| ApiError::internal(format!("YAML serialization failed: {error}")))
+}
+
+fn json_object(value: JsonValue) -> Result<Map<String, JsonValue>, ApiError> {
+    match value {
+        JsonValue::Object(map) => Ok(map),
+        other => Err(ApiError::internal(format!(
+            "expected JSON object, got {other}"
+        ))),
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPipelineUpsertResult {
     pub action: String,
@@ -357,19 +399,22 @@ pub fn to_agent_pipeline_view(
             "Pipeline source topic is missing or resolved failed.",
         ));
     };
-    let mut data =
-        serde_json::to_value(pipeline).expect("pipeline serialization cannot fail");
-    let object = data
-        .as_object_mut()
-        .expect("serialized pipeline is an object");
+    let object = json_object(serialize_json(pipeline)?)?;
+    agent_view_from_object(object, source_topic_name, resolver)
+}
+
+fn agent_view_from_object(
+    mut object: Map<String, JsonValue>,
+    source_topic_name: String,
+    resolver: &AgentPipelineTopicResolver,
+) -> Result<AgentPipelineYaml, ApiError> {
     object.remove("pipelineId");
     object.remove("tenantId");
     object.remove("version");
     object.remove("topicId");
-    let on = object
-        .get_mut("on")
-        .expect("serialized pipeline has on field");
-    joint_to_agent_view(on, resolver);
+    if let Some(on) = object.get_mut("on") {
+        joint_to_agent_view(on, resolver);
+    }
     for stage in object
         .get_mut("stages")
         .and_then(JsonValue::as_array_mut)
@@ -378,9 +423,10 @@ pub fn to_agent_pipeline_view(
     {
         stage_to_agent_view(stage, resolver);
     }
-    let value = JsonValue::Object(object.clone());
-    let mut view: AgentPipelineYaml = parse_agent_pipeline_yaml(&value)
-        .expect("pipeline agent view deserialization cannot fail");
+    let value = JsonValue::Object(object);
+    let mut view = parse_agent_pipeline_yaml(&value).map_err(|error| {
+        ApiError::internal(format!("pipeline agent view deserialization failed: {error}"))
+    })?;
     view.source_topic_name = source_topic_name;
     Ok(view)
 }
@@ -389,9 +435,8 @@ fn bad_request_only(message: impl Into<String>) -> ApiError {
     ApiError::bad_request(message)
 }
 
-pub fn dump_agent_pipeline_view_yaml(view: &AgentPipelineYaml) -> String {
-    serde_yaml::to_string(&view.to_json_value())
-        .expect("agent pipeline view serialization cannot fail")
+pub fn dump_agent_pipeline_view_yaml(view: &AgentPipelineYaml) -> Result<String, ApiError> {
+    serialize_yaml(&view.to_json_value())
 }
 
 fn joint_from_agent_view(
@@ -1006,10 +1051,7 @@ pub async fn build_pipeline_from_agent(
     let existing = pipeline_service
         .find_by_name(&agent_input.name, tenant_id)
         .await?;
-    let mut pipeline_dict = agent_input.to_json_value();
-    let object = pipeline_dict
-        .as_object_mut()
-        .expect("agent input is an object");
+    let mut object = agent_input.to_json_map();
     object.remove("sourceTopicName");
     object.insert(
         "topicId".to_string(),
@@ -1034,13 +1076,14 @@ pub async fn build_pipeline_from_agent(
             )?;
         }
     }
-    validate_pipeline_agent_scopes(&pipeline_dict, &resolver, &agent_input.source_topic_name)?;
+    validate_pipeline_agent_scopes(
+        &JsonValue::Object(object.clone()),
+        &resolver,
+        &agent_input.source_topic_name,
+    )?;
     let action_type;
     if let Some(existing) = &existing {
         action_type = "update".to_string();
-        let object = pipeline_dict
-            .as_object_mut()
-            .expect("pipeline is an object");
         object.insert(
             "pipelineId".to_string(),
             JsonValue::String(existing.pipeline_id.to_string()),
@@ -1050,23 +1093,19 @@ pub async fn build_pipeline_from_agent(
             JsonValue::String(existing.tenant_id.to_string()),
         );
         object.insert("version".to_string(), JsonValue::from(existing.version));
-        let existing_stages = serde_json::to_value(&existing.stages)
-            .expect("existing stages serialization cannot fail");
+        let existing_stages = serialize_json(&existing.stages)?;
         if let Some(stages) = object.get_mut("stages").and_then(JsonValue::as_array_mut) {
             let existing_stages = existing_stages.as_array().cloned().unwrap_or_default();
             reuse_inner_ids(stages, &existing_stages);
         }
     } else {
         action_type = "create".to_string();
-        let object = pipeline_dict
-            .as_object_mut()
-            .expect("pipeline is an object");
         object.insert(
             "tenantId".to_string(),
             JsonValue::String(tenant_id.to_string()),
         );
     }
-    let pipeline: Pipeline = serde_json::from_value(pipeline_dict)
+    let pipeline: Pipeline = serde_json::from_value(JsonValue::Object(object))
         .map_err(|error| bad_request_only(format!("Invalid pipeline agent YAML: {error}")))?;
     Ok(BuiltAgentPipeline {
         action_type,
@@ -1122,7 +1161,7 @@ pub async fn load_agent_view(
     }
     let resolver = resolver_for(&state, &ctx).await?;
     let view = to_agent_pipeline_view(&pipeline, &resolver)?;
-    let yaml = dump_agent_pipeline_view_yaml(&view);
+    let yaml = dump_agent_pipeline_view_yaml(&view)?;
     Ok(yaml_response(yaml))
 }
 
@@ -1149,7 +1188,7 @@ pub async fn find_agent_view_by_name(
     }
     let resolver = resolver_for(&state, &ctx).await?;
     let view = to_agent_pipeline_view(&pipeline, &resolver)?;
-    let yaml = dump_agent_pipeline_view_yaml(&view);
+    let yaml = dump_agent_pipeline_view_yaml(&view)?;
     Ok(yaml_response(yaml))
 }
 
@@ -1165,8 +1204,7 @@ pub async fn all_agent_views(
     for pipeline in pipelines {
         views.push(to_agent_pipeline_view(&pipeline, &resolver)?.to_json_value());
     }
-    let yaml = serde_yaml::to_string(&JsonValue::Array(views))
-        .expect("agent views serialization cannot fail");
+    let yaml = serialize_yaml(&JsonValue::Array(views))?;
     Ok(yaml_response(yaml))
 }
 
@@ -1212,8 +1250,7 @@ pub async fn upsert_agent_yaml(
     )
     .await?;
     let result = if dry_run {
-        let view = to_agent_pipeline_view(&built.pipeline, &built.resolver)
-            .expect("built pipeline source topic resolves through its resolver");
+        let view = to_agent_pipeline_view(&built.pipeline, &built.resolver)?;
         AgentPipelineUpsertResult {
             action: if built.action_type == "create" {
                 "would_create".to_string()
@@ -1232,8 +1269,7 @@ pub async fn upsert_agent_yaml(
         } else {
             state.pipelines.update(&mut pipeline, &ctx).await?
         };
-        let view = to_agent_pipeline_view(&saved, &built.resolver)
-            .expect("saved pipeline source topic resolves through its resolver");
+        let view = to_agent_pipeline_view(&saved, &built.resolver)?;
         AgentPipelineUpsertResult {
             action: built.action_type,
             dry_run: false,
@@ -1242,9 +1278,8 @@ pub async fn upsert_agent_yaml(
             factor_id_mapping: built.factor_id_mapping,
         }
     };
-    let value = serde_json::to_value(&result).expect("upsert result serialization cannot fail");
-    let yaml =
-        serde_yaml::to_string(&value).expect("upsert result YAML serialization cannot fail");
+    let value = serialize_json(&result)?;
+    let yaml = serialize_yaml(&value)?;
     Ok(yaml_response(yaml))
 }
 
@@ -1252,6 +1287,7 @@ pub async fn upsert_agent_yaml(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ng_model::TopicId;
     use serde_json::json;
 
     #[test]
@@ -1462,7 +1498,9 @@ mod tests {
 
         for invalid in [
             json!({"name": 1}),
+            json!({"name": null}),
             json!({"sourceTopicName": 1}),
+            json!({"sourceTopicName": null}),
             json!({"type": 1}),
             json!({"enabled": "yes"}),
             json!({"validated": "yes"}),
@@ -1495,6 +1533,74 @@ mod tests {
         assert!(parse_agent_pipeline_yaml(&json!({"type": null, "enabled": null})).is_ok());
         let parsed = parse_agent_pipeline_yaml(&all.to_json_value()).unwrap();
         assert_eq!(parsed.trigger_type.as_deref(), Some("insert"));
+        let encoded = serde_json::to_value(&all).unwrap();
+        let decoded: AgentPipelineYaml = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.name, "n");
+        assert!(serde_json::from_value::<AgentPipelineYaml>(json!({"name": null})).is_err());
+        let decoded_result: AgentPipelineUpsertResult =
+            serde_json::from_value(serde_json::to_value(&result).unwrap()).unwrap();
+        assert_eq!(decoded_result.action, "create");
+        assert!(serde_json::from_value::<AgentPipelineUpsertResult>(json!({
+            "action": 1,
+            "dryRun": true
+        }))
+        .is_err());
+    }
+
+    struct FailingSerialize;
+
+    impl Serialize for FailingSerialize {
+        fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            Err(serde::ser::Error::custom("boom"))
+        }
+    }
+
+    #[test]
+    fn serialization_and_view_helpers_report_errors() {
+        assert!(serialize_json(&FailingSerialize).is_err());
+        assert!(serialize_yaml(&FailingSerialize).is_err());
+        let error = json_object(json!(["not", "object"])).unwrap_err();
+        assert!(error.message.contains("expected JSON object"));
+
+        let resolver = AgentPipelineTopicResolver::new(vec![]);
+        let view = to_agent_pipeline_view(&Pipeline::default(), &resolver);
+        assert!(view.is_err());
+
+        let pipeline = Pipeline {
+            pipeline_id: PipelineId::new("p-1"),
+            topic_id: TopicId::new("t-1"),
+            name: "p".to_string(),
+            ..Pipeline::default()
+        };
+        let topics = vec![Topic {
+            name: "orders".into(),
+            topic_id: TopicId::new("t-1"),
+            factors: vec![ng_model::Factor::new(
+                "f-1",
+                "amount",
+                ng_model::FactorType::Text,
+            )],
+            ..Topic::default()
+        }];
+        let resolver = AgentPipelineTopicResolver::new(topics);
+        assert!(to_agent_pipeline_view(&pipeline, &resolver).is_ok());
+        let invalid_object: Map<String, JsonValue> =
+            [(std::string::String::from("name"), json!(1))].into_iter().collect();
+        let error = agent_view_from_object(invalid_object, "s".to_string(), &resolver).unwrap_err();
+        assert!(error.message.contains("deserialization failed"));
+        let mut empty_object = Map::new();
+        empty_object.insert("name".to_string(), json!("p"));
+        let view = agent_view_from_object(empty_object, "s".to_string(), &resolver).unwrap();
+        assert_eq!(view.source_topic_name, "s");
+
+        let minimal = json!({"name": "p", "sourceTopicName": "s"});
+        let parsed = parse_agent_pipeline_yaml(&minimal).unwrap();
+        assert!(parsed.on.is_none());
+        assert!(parsed.stages.is_none());
+        assert!(dump_agent_pipeline_view_yaml(&parsed).unwrap().contains("name: p"));
     }
 
 }

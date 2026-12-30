@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use async_trait::async_trait;
 
@@ -36,7 +38,7 @@ impl RegistryStorageResolver {
     }
 
     pub fn invalidate(&self, data_source_id: &DataSourceId) {
-        let mut cache = self.cache.write().expect("storage resolver lock poisoned");
+        let mut cache = self.cache.write();
         cache.remove(data_source_id);
     }
 }
@@ -102,10 +104,7 @@ pub fn storage_config_from_data_source(
 #[async_trait]
 impl StorageResolver for RegistryStorageResolver {
     async fn resolve(&self, data_source_id: &DataSourceId) -> Result<ResolvedStorage, DataError> {
-        if let Some(found) = self
-            .cache
-            .read()
-            .expect("storage resolver lock poisoned")
+        if let Some(found) = self.cache.read()
             .get(data_source_id)
             .cloned()
         {
@@ -122,9 +121,7 @@ impl StorageResolver for RegistryStorageResolver {
         let namespace = config.namespace.clone();
         let storage = self.registry.create(&config).await?;
         let resolved = ResolvedStorage { storage, namespace };
-        self.cache
-            .write()
-            .expect("storage resolver lock poisoned")
+        self.cache.write()
             .insert(data_source_id.clone(), resolved.clone());
         Ok(resolved)
     }
@@ -153,9 +150,7 @@ impl StaticStorageResolver {
         storage: Arc<dyn Storage>,
         namespace: Option<String>,
     ) {
-        self.storages
-            .write()
-            .expect("static storage resolver lock poisoned")
+        self.storages.write()
             .insert(
                 data_source_id.into(),
                 ResolvedStorage { storage, namespace },
@@ -166,9 +161,7 @@ impl StaticStorageResolver {
 #[async_trait]
 impl StorageResolver for StaticStorageResolver {
     async fn resolve(&self, data_source_id: &DataSourceId) -> Result<ResolvedStorage, DataError> {
-        self.storages
-            .read()
-            .expect("static storage resolver lock poisoned")
+        self.storages.read()
             .get(data_source_id)
             .cloned()
             .ok_or_else(|| DataError::NotFound {

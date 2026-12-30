@@ -477,7 +477,12 @@ fn evaluate_format_date(values: &[Value]) -> Result<Value, StorageError> {
 }
 
 pub fn compare_values(left: &Value, right: &Value) -> Result<Ordering, StorageError> {
-    Ok(compare_order(left, right))
+    Ok(compare_ordering(left, right))
+}
+
+/// Compares two values without a fallible wrapper. Ordering is always total.
+pub fn compare_ordering(left: &Value, right: &Value) -> Ordering {
+    compare_order(left, right)
 }
 
 fn compare_order(left: &Value, right: &Value) -> Ordering {

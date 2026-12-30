@@ -1,4 +1,6 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use ng_model::{Pipeline, PipelineId, TopicId};
 
@@ -92,10 +94,10 @@ where
     if !enabled {
         return InternalCache::disabled();
     }
-    let cache = manager
-        .get_typed::<K, V>(name)
-        .expect("default cache must be configured");
-    InternalCache::enabled(cache)
+    match manager.get_typed::<K, V>(name) {
+        Ok(cache) => InternalCache::enabled(cache),
+        Err(_) => InternalCache::disabled(),
+    }
 }
 
 pub struct PipelineCache {
@@ -135,10 +137,7 @@ impl PipelineCache {
     }
 
     pub fn add_cache_listener(&self, listener: Arc<dyn PipelineCacheListener>) {
-        let mut listeners = self
-            .listeners
-            .write()
-            .expect("pipeline cache listener lock poisoned");
+        let mut listeners = self.listeners.write();
         if !listeners
             .iter()
             .any(|existing| Arc::ptr_eq(existing, &listener))
@@ -148,17 +147,12 @@ impl PipelineCache {
     }
 
     pub fn remove_cache_listener(&self, listener: &Arc<dyn PipelineCacheListener>) {
-        self.listeners
-            .write()
-            .expect("pipeline cache listener lock poisoned")
+        self.listeners.write()
             .retain(|existing| !Arc::ptr_eq(existing, listener));
     }
 
     fn fire_pipeline_added(&self, pipeline: &Pipeline) {
-        let listeners = self
-            .listeners
-            .read()
-            .expect("pipeline cache listener lock poisoned")
+        let listeners = self.listeners.read()
             .clone();
         for listener in listeners {
             listener.on_pipeline_added(pipeline);
@@ -166,10 +160,7 @@ impl PipelineCache {
     }
 
     fn fire_pipeline_removed(&self, pipeline: &Pipeline) {
-        let listeners = self
-            .listeners
-            .read()
-            .expect("pipeline cache listener lock poisoned")
+        let listeners = self.listeners.read()
             .clone();
         for listener in listeners {
             listener.on_pipeline_removed(pipeline);
@@ -177,10 +168,7 @@ impl PipelineCache {
     }
 
     fn fire_cache_cleared(&self) {
-        let listeners = self
-            .listeners
-            .read()
-            .expect("pipeline cache listener lock poisoned")
+        let listeners = self.listeners.read()
             .clone();
         for listener in listeners {
             listener.on_cache_cleared();
@@ -225,7 +213,7 @@ impl PipelineCache {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     use super::*;
 
@@ -238,19 +226,17 @@ mod tests {
         fn on_pipeline_added(&self, pipeline: &Pipeline) {
             self.events
                 .lock()
-                .unwrap()
                 .push(format!("added:{}", pipeline.pipeline_id));
         }
 
         fn on_pipeline_removed(&self, pipeline: &Pipeline) {
             self.events
                 .lock()
-                .unwrap()
                 .push(format!("removed:{}", pipeline.pipeline_id));
         }
 
         fn on_cache_cleared(&self) {
-            self.events.lock().unwrap().push("cleared".to_string());
+            self.events.lock().push("cleared".to_string());
         }
     }
 
@@ -264,12 +250,21 @@ mod tests {
     }
 
     #[test]
+    fn bind_cache_falls_back_to_disabled_for_unconfigured_manager() {
+        let manager = CacheManager::new();
+        let cache = bind_cache::<String, String>(&manager, "missing", true);
+        assert!(!cache.is_enabled());
+        let disabled = bind_cache::<String, String>(&manager, "missing", false);
+        assert!(!disabled.is_enabled());
+    }
+
+    #[test]
     fn put_replaces_existing_and_notifies_listeners() {
         let cache = PipelineCache::new();
         let listener = Arc::new(RecordingListener::default());
         cache.add_cache_listener(listener.clone());
         cache.add_cache_listener(listener.clone());
-        assert_eq!(listener.events.lock().unwrap().len(), 0);
+        assert_eq!(listener.events.lock().len(), 0);
 
         let first = pipeline("p1", "topic-a", "first");
         assert!(cache.put(first.clone()).is_none());
@@ -291,7 +286,7 @@ mod tests {
         assert_eq!(cache.get(&replacement.pipeline_id).unwrap().name, "second");
         // put invalidates the by-topic entry for the incoming pipeline's topic.
         assert!(cache.by_topic().get(&replacement.topic_id).is_none());
-        let events = listener.events.lock().unwrap().clone();
+        let events = listener.events.lock().clone();
         assert_eq!(
             events,
             vec![
@@ -309,7 +304,7 @@ mod tests {
 
         cache.clear();
         assert_eq!(
-            listener.events.lock().unwrap().last().map(String::as_str),
+            listener.events.lock().last().map(String::as_str),
             Some("added:p1")
         );
         assert!(cache.all().is_empty());
@@ -322,7 +317,7 @@ mod tests {
         cache.add_cache_listener(listener.clone());
         cache.clear();
         assert_eq!(
-            listener.events.lock().unwrap().as_slice(),
+            listener.events.lock().as_slice(),
             ["cleared".to_string()]
         );
         assert!(cache.by_topic().keys().is_empty());
@@ -373,12 +368,12 @@ mod tests {
         cache.by_topic().declare_no_pipelines(&item.topic_id);
         assert!(cache.by_topic().keys().is_empty());
         assert_eq!(
-            listener.events.lock().unwrap().as_slice(),
+            listener.events.lock().as_slice(),
             ["added:p1".to_string()]
         );
         cache.clear();
         assert_eq!(
-            listener.events.lock().unwrap().last().map(String::as_str),
+            listener.events.lock().last().map(String::as_str),
             Some("cleared")
         );
     }

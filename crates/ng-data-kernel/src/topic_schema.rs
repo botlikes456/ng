@@ -64,14 +64,16 @@ pub struct TopicSchema {
     kind: TopicSchemaKind,
     table_name: String,
     column_factors: Vec<Factor>,
+    column_factor_types: Vec<FactorType>,
+    column_factor_columns: Vec<String>,
     flatten_factors: Vec<Factor>,
     factor_by_id: HashMap<String, Factor>,
     factor_by_name: HashMap<String, Factor>,
     factor_to_column: HashMap<String, String>,
     column_to_factor: HashMap<String, String>,
     default_fields: Vec<(Factor, Value)>,
-    temporal_factors: Vec<Factor>,
-    encrypt_factors: Vec<Factor>,
+    temporal_factors: Vec<(Factor, FactorType)>,
+    encrypt_factors: Vec<(Factor, FactorEncryptMethod)>,
     aid_hierarchy: bool,
 }
 
@@ -108,21 +110,21 @@ impl TopicSchema {
                 factor_by_id.insert(factor.factor_id.to_string(), factor.clone());
             }
         }
-        let column_factors: Vec<Factor> = topic
-            .factors
-            .iter()
-            .filter(|factor| is_column_factor(&topic, kind, factor))
-            .cloned()
-            .collect();
+        let mut column_factors = Vec::new();
+        let mut column_factor_types = Vec::new();
+        let mut column_factor_columns = Vec::new();
         let mut factor_to_column = HashMap::new();
         let mut column_to_factor = HashMap::new();
-        for factor in &column_factors {
+        for factor in &topic.factors {
+            if !is_column_factor(&topic, kind, factor) {
+                continue;
+            }
             let name = factor.name.trim();
-            if factor.factor_type.is_none() {
+            let Some(factor_type) = factor.factor_type else {
                 return Err(DataError::invalid_factor(format!(
                     "factor[name={name}] in topic[{topic_name}] has no type"
                 )));
-            }
+            };
             let column = canonical_column_name(name);
             if let Some(existing) = column_to_factor.get(&column)
                 && existing != name
@@ -132,7 +134,10 @@ impl TopicSchema {
                 )));
             }
             factor_to_column.insert(name.to_string(), column.clone());
-            column_to_factor.insert(column, name.to_string());
+            column_to_factor.insert(column.clone(), name.to_string());
+            column_factors.push(factor.clone());
+            column_factor_types.push(factor_type);
+            column_factor_columns.push(column);
         }
         let flatten_factors: Vec<Factor> = topic
             .factors
@@ -150,27 +155,25 @@ impl TopicSchema {
                 }
             }
         }
-        let temporal_factors: Vec<Factor> = topic
+        let temporal_factors: Vec<(Factor, FactorType)> = topic
             .factors
             .iter()
-            .filter(|factor| {
+            .filter_map(|factor| {
                 factor
                     .factor_type
-                    .map(FactorType::is_date_or_time)
-                    .unwrap_or(false)
+                    .filter(|factor_type| factor_type.is_date_or_time())
+                    .map(|factor_type| (factor.clone(), factor_type))
             })
-            .cloned()
             .collect();
-        let encrypt_factors: Vec<Factor> = topic
+        let encrypt_factors: Vec<(Factor, FactorEncryptMethod)> = topic
             .factors
             .iter()
-            .filter(|factor| {
-                matches!(
-                    factor.encrypt,
-                    Some(method) if method != FactorEncryptMethod::None
-                )
+            .filter_map(|factor| match factor.encrypt {
+                Some(method) if method != FactorEncryptMethod::None => {
+                    Some((factor.clone(), method))
+                }
+                _ => None,
             })
-            .cloned()
             .collect();
         let aid_hierarchy =
             topic.topic_type == TopicType::Raw && topic_name != MONITOR_LOG_TOPIC_NAME;
@@ -179,6 +182,8 @@ impl TopicSchema {
             kind,
             table_name,
             column_factors,
+            column_factor_types,
+            column_factor_columns,
             flatten_factors,
             factor_by_id,
             factor_by_name,
@@ -216,6 +221,14 @@ impl TopicSchema {
 
     pub fn column_factors(&self) -> &[Factor] {
         &self.column_factors
+    }
+
+    pub fn column_factor_entries(&self) -> impl Iterator<Item = (&Factor, FactorType, &str)> {
+        self.column_factors
+            .iter()
+            .zip(self.column_factor_types.iter().copied())
+            .zip(self.column_factor_columns.iter().map(String::as_str))
+            .map(|((factor, factor_type), column)| (factor, factor_type, column))
     }
 
     pub fn flatten_factors(&self) -> &[Factor] {
@@ -270,15 +283,12 @@ impl TopicSchema {
     }
 
     pub fn cast_date_or_time(&self, row: &mut Row) {
-        for factor in &self.temporal_factors {
-            let factor_type = factor
-                .factor_type
-                .expect("temporal factor must declare a factor type");
+        for (factor, factor_type) in &self.temporal_factors {
             let segments = path_segments(&factor.name);
             if segments.is_empty() {
                 continue;
             }
-            temporal_on_object(row, &segments, factor_type);
+            temporal_on_object(row, &segments, *factor_type);
         }
     }
 
@@ -289,7 +299,7 @@ impl TopicSchema {
         let methods = self
             .encrypt_factors
             .iter()
-            .filter_map(|factor| factor.encrypt)
+            .map(|(_, method)| *method)
             .collect::<Vec<_>>();
         let resolved = ctx
             .encryption
@@ -305,7 +315,7 @@ impl TopicSchema {
         let methods = self
             .encrypt_factors
             .iter()
-            .filter_map(|factor| factor.encrypt)
+            .map(|(_, method)| *method)
             .collect::<Vec<_>>();
         let resolved = ctx
             .encryption
@@ -320,15 +330,12 @@ impl TopicSchema {
         resolved: &HashMap<FactorEncryptMethod, Arc<dyn Encryptor>>,
         decrypting: bool,
     ) -> Result<(), DataError> {
-        for factor in &self.encrypt_factors {
-            let method = factor
-                .encrypt
-                .expect("encrypt factor must declare an encryption method");
+        for (factor, method) in &self.encrypt_factors {
             let segments = path_segments(&factor.name);
             if segments.is_empty() {
                 continue;
             }
-            encrypt_on_object(row, &segments, method, resolved, decrypting)?;
+            encrypt_on_object(row, &segments, *method, resolved, decrypting)?;
         }
         Ok(())
     }
@@ -416,9 +423,9 @@ fn extract_path<'a>(row: &'a Row, segments: &[String]) -> Option<&'a Value> {
 }
 
 fn default_on_object(object: &mut IndexMap<String, Value>, segments: &[String], default: &Value) {
-    let (first, rest) = segments
-        .split_first()
-        .expect("default path segments must not be empty");
+    let Some((first, rest)) = segments.split_first() else {
+        return;
+    };
     if rest.is_empty() {
         match object.get(first) {
             None => {
@@ -461,9 +468,9 @@ fn temporal_on_object(
     segments: &[String],
     factor_type: FactorType,
 ) {
-    let (first, rest) = segments
-        .split_first()
-        .expect("temporal path segments must not be empty");
+    let Some((first, rest)) = segments.split_first() else {
+        return;
+    };
     if rest.is_empty() {
         if let Some(value) = object.get_mut(first)
             && !matches!(value, Value::Object(_) | Value::Array(_) | Value::Null)
@@ -505,9 +512,9 @@ fn encrypt_on_object(
     resolved: &HashMap<FactorEncryptMethod, Arc<dyn Encryptor>>,
     decrypting: bool,
 ) -> Result<(), DataError> {
-    let (first, rest) = segments
-        .split_first()
-        .expect("encrypt path segments must not be empty");
+    let Some((first, rest)) = segments.split_first() else {
+        return Ok(());
+    };
     if rest.is_empty() {
         if let Some(value) = object.get_mut(first) {
             if matches!(value, Value::Object(_) | Value::Array(_) | Value::Null) {
@@ -601,16 +608,12 @@ async fn aid_object(
     for ancestor in ancestors {
         apply_ancestor_aid_id(object, my_hierarchy_number, ancestor, &mut used);
     }
-    let keys: Vec<String> = object.keys().cloned().collect();
-    for key in keys {
+    for (key, value) in object.iter_mut() {
         let mut my_ancestors = ancestors.to_vec();
         my_ancestors.push(Ancestor {
             name: key.clone(),
             aid_id: aid_me,
         });
-        let value = object
-            .get_mut(&key)
-            .expect("iterated key must exist in object");
         match value {
             Value::Object(inner) => Box::pin(aid_object(inner, &my_ancestors, ids)).await?,
             Value::Array(items) => Box::pin(aid_array(items, &my_ancestors, ids)).await?,
@@ -941,6 +944,19 @@ mod tests {
             ..Topic::default()
         };
         assert!(TopicSchema::new(topic).is_err());
+    }
+
+    #[test]
+    fn empty_path_segment_helpers_are_noops() {
+        let mut map = IndexMap::new();
+        default_on_object(&mut map, &[], &Value::Int(1));
+        temporal_on_object(&mut map, &[], FactorType::Date);
+        let resolved = HashMap::new();
+        assert!(
+            encrypt_on_object(&mut map, &[], FactorEncryptMethod::MaskMail, &resolved, false)
+                .is_ok()
+        );
+        assert!(map.is_empty());
     }
 
     #[tokio::test]
