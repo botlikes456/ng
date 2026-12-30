@@ -39,11 +39,11 @@ pub async fn run_delete_action(
                 }
             }
             let row = rows[0].clone();
+            let id = row_id(&row)?;
             let (deleted, _) = service.delete_by_id_and_version(&row).await?;
             if deleted == 0 {
                 return Err(action_error(action_id, "Data not found on do deletion"));
             }
-            let id = row_id(&row)?;
             log.delete_count = 1;
             touched_rows(log, std::slice::from_ref(&row));
             triggered.push(TriggeredPipeline {
@@ -65,6 +65,7 @@ pub async fn run_delete_action(
             let mut touched = Vec::new();
             let mut error: Option<KernelError> = None;
             for row in rows {
+                let id = row_id(&row)?;
                 let (deleted, _) = service.delete_by_id_and_version(&row).await?;
                 if deleted == 0 {
                     error = Some(action_error(
@@ -74,7 +75,6 @@ pub async fn run_delete_action(
                     break;
                 }
                 touched.push(row.clone());
-                let id = row_id(&row)?;
                 triggered.push(TriggeredPipeline {
                     schema: schema.clone(),
                     trigger: TopicTrigger::delete(row, id),

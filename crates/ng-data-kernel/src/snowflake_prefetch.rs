@@ -290,4 +290,67 @@ mod tests {
             TableRef::new("custom_allocator").with_namespace(Some("public".to_string()))
         );
     }
+    fn prefetch_config() -> SnowflakeIdConfig {
+        let mut config = SnowflakeIdConfig::default();
+        config.prefetch.claim_retry_limit = 0;
+        config
+    }
+
+    async fn seeded_storage() -> Arc<crate::test_support::TestStorage> {
+        let storage = Arc::new(crate::test_support::TestStorage::new());
+        ng_storage::Storage::apply_schema(
+            storage.as_ref(),
+            &ng_storage::SchemaChange::create_table(allocator_table_spec()),
+        )
+        .await
+        .unwrap();
+        let mut row = Row::new();
+        row.insert("allocator_id".to_string(), Value::Int(1));
+        row.insert("last_allocated_id".to_string(), Value::Int(0));
+        ng_storage::StorageOps::insert(
+            storage.as_ref(),
+            &TableRef::new(DEFAULT_ALLOCATOR_TABLE),
+            &row,
+        )
+        .await
+        .unwrap();
+        storage
+    }
+
+    #[tokio::test]
+    async fn prefetch_propagates_watermark_session_update_and_overflow_errors() {
+        crate::test_support::enable_tracing();
+        let storage = seeded_storage().await;
+        let config = prefetch_config();
+        let storage_dyn: Arc<dyn Storage> = storage.clone();
+        storage.fail_at(Some(0));
+        assert!(verify_watermark(&storage_dyn, &config.prefetch, 0).await.is_err());
+
+        for fail_from in 0..3 {
+            let storage = seeded_storage().await;
+            storage.fail_from(Some(fail_from));
+            let storage_dyn: Arc<dyn Storage> = storage.clone();
+            let generator = PrefetchIdGenerator::new(storage_dyn, prefetch_config()).unwrap();
+            assert!(generator.start().await.is_err());
+        }
+
+        let storage = seeded_storage().await;
+        let storage_dyn: Arc<dyn Storage> = storage.clone();
+        let generator = PrefetchIdGenerator::new(storage_dyn, prefetch_config()).unwrap();
+        assert!(generator
+            .claim_block_once(Some(i64::MAX))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("last consumed id overflow"));
+
+        let mut watermark = prefetch_config();
+        watermark.switch_watermark_enabled = true;
+        let storage = seeded_storage().await;
+        storage.fail_from(Some(0));
+        let storage_dyn: Arc<dyn Storage> = storage;
+        let generator = PrefetchIdGenerator::new(storage_dyn, watermark).unwrap();
+        assert!(generator.start().await.is_err());
+    }
+
 }

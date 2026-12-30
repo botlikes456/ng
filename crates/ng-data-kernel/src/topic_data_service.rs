@@ -134,16 +134,16 @@ impl TopicDataService {
         ))))
     }
 
-    fn build_id_version_criteria(&self, data: &Row) -> Result<Criteria, DataError> {
+    fn build_id_version_criteria(&self, data: &Row) -> Result<(Criteria, i64), DataError> {
         let mut criteria = self.build_id_criteria(data)?;
+        let version = self.find_version(data)?;
         if self.is_versioned() {
-            let version = self.find_version(data)?;
             criteria.push(Condition::Expr(Expr::column_equals(
                 VERSION_COLUMN,
                 Value::Int(version),
             )));
         }
-        Ok(criteria)
+        Ok((criteria, version))
     }
 
     fn assign_tenant_id(&self, data: &mut Row) {
@@ -264,9 +264,7 @@ impl TopicDataService {
     }
 
     fn storage_row_to_topic_data(&self, row: &Row) -> Row {
-        self.shaper
-            .deserialize(row)
-            .expect("topic shaper deserialize is infallible")
+        self.shaper.deserialize(row)
     }
 
     async fn find_storage_row_by_id(&self, id: i64) -> Result<Option<Row>, DataError> {
@@ -537,11 +535,10 @@ impl TopicDataService {
         data: &mut Row,
         additional_criteria: Option<&Criteria>,
     ) -> Result<(u64, Criteria), DataError> {
-        let mut criteria = self.build_id_version_criteria(data)?;
+        let (mut criteria, current_version) = self.build_id_version_criteria(data)?;
         if let Some(additional) = additional_criteria {
             criteria.extend(additional.clone());
         }
-        let current_version = self.find_version(data)?;
         let current_update_time = self.find_update_time(data);
         if self.is_versioned() {
             self.assign_version(data, current_version + 1);
@@ -605,7 +602,7 @@ impl TopicDataService {
     }
 
     pub async fn delete_by_id_and_version(&self, data: &Row) -> Result<(u64, Criteria), DataError> {
-        let criteria = self.build_id_version_criteria(data)?;
+        let (criteria, _) = self.build_id_version_criteria(data)?;
         let deleted = self
             .storage
             .delete(&DeleteRequest::new(self.table.clone(), criteria.clone()))
@@ -867,4 +864,67 @@ mod tests {
             .is_err());
         service.truncate().await.unwrap();
     }
+    #[tokio::test]
+    async fn data_service_covers_raw_unwrap_limited_find_and_previous_version_error() {
+        let raw_topic = Topic {
+            name: "raw".to_string(),
+            topic_type: TopicType::Raw,
+            factors: vec![
+                Factor {
+                    name: "name".to_string(),
+                    factor_type: Some(FactorType::Text),
+                    flatten: true,
+                    ..Factor::default()
+                },
+                Factor {
+                    name: "nested.value".to_string(),
+                    factor_type: Some(FactorType::Text),
+                    flatten: true,
+                    ..Factor::default()
+                },
+            ],
+            ..Topic::default()
+        };
+        let storage = Arc::new(TestStorage::new());
+        let schema = Arc::new(TopicSchema::new(raw_topic).unwrap());
+        let spec = crate::topic_table::build_table_spec_from_schema(&schema, None).unwrap();
+        storage
+            .apply_schema(&SchemaChange::create_table(spec))
+            .await
+            .unwrap();
+        let service = TopicDataService::with_storage(
+            schema,
+            storage.clone(),
+            None,
+            DataContext::new(crate::Principal::new("tenant-1")),
+        );
+        let output = service.unwrap_from_topic_data(Row::new());
+        assert!(output.is_empty());
+
+        storage.fail_at(Some(0));
+        assert!(service
+            .find_limited_straight_values(&Criteria::empty(), Vec::new(), Vec::new(), 10)
+            .await
+            .is_err());
+        storage.fail_at(Some(0));
+        assert!(service
+            .find_straight_values(&Criteria::empty(), Vec::new())
+            .await
+            .is_err());
+
+        // Versioned previous row with malformed version fails during merge.
+        let storage = Arc::new(TestStorage::new());
+        let service = make_service(TopicType::Aggregate, storage.clone()).await;
+        let mut data = row();
+        data.insert(ID_COLUMN.to_string(), Value::Int(1));
+        data.insert(VERSION_COLUMN.to_string(), Value::String("bad".into()));
+        let stored = service.shaper().serialize(&data);
+        ng_storage::StorageOps::insert(service.storage().as_ref(), service.table(), &stored)
+            .await
+            .unwrap();
+        let mut merge = Row::new();
+        merge.insert(ID_COLUMN.to_string(), Value::Int(1));
+        assert!(service.trigger_by_merge(&mut merge).await.is_err());
+    }
+
 }

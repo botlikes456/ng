@@ -3,7 +3,6 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
-use serde::{Deserialize, Serialize};
 
 use super::service::TopicSnapshotSchedulerService;
 use crate::error::KernelError;
@@ -12,8 +11,7 @@ use ng_model::{
     TopicSnapshotSchedulerId,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotJob {
     pub scheduler_id: TopicSnapshotSchedulerId,
     pub version: i64,
@@ -180,7 +178,7 @@ impl TopicSnapshotSchedulerRuntime {
             loop {
                 ticker.tick().await;
                 if let Err(error) = self.scan().await {
-                    tracing::error!(%error, "failed to scan topic snapshot schedulers");
+                    tracing::error!(message = "failed to scan topic snapshot schedulers", %error);
                 }
             }
         })
@@ -222,9 +220,42 @@ pub fn build_page_criteria(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ng_backend::memory::MemoryStorage;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn register_scheduler_handles_disabled_blank_and_valid_schedulers() {
+        let service = TopicSnapshotSchedulerService::new(Arc::new(MemoryStorage::new()));
+        let jobs = Arc::new(TopicSnapshotJobs::new());
+        let runtime = TopicSnapshotSchedulerRuntime::new(Arc::new(service), jobs.clone());
+        let disabled = TopicSnapshotScheduler {
+            enabled: false,
+            ..TopicSnapshotScheduler::default()
+        };
+        assert!(runtime.register_scheduler(&disabled).await.unwrap().is_none());
+        let incomplete = TopicSnapshotScheduler {
+            scheduler_id: "incomplete".into(),
+            enabled: true,
+            ..TopicSnapshotScheduler::default()
+        };
+        assert!(runtime
+            .register_scheduler(&incomplete)
+            .await
+            .unwrap()
+            .is_none());
+        let valid = TopicSnapshotScheduler {
+            scheduler_id: "valid".into(),
+            topic_id: "topic-1".into(),
+            enabled: true,
+            ..TopicSnapshotScheduler::default()
+        };
+        let job = runtime.register_scheduler(&valid).await.unwrap().unwrap();
+        assert_eq!(job.scheduler_id, valid.scheduler_id);
+        assert!(jobs.get_job(&valid.scheduler_id).is_some());
+    }
 
     #[test]
-    fn snapshot_job_serde_and_frequency_helpers() {
+    fn snapshot_job_constructs_with_expected_fields() {
         let job = SnapshotJob {
             scheduler_id: TopicSnapshotSchedulerId::new("s1"),
             version: 2,
@@ -234,21 +265,7 @@ mod tests {
             weekday: Some("Monday".into()),
             day: Some("1".into()),
         };
-        let encoded = serde_json::to_value(&job).unwrap();
-        assert_eq!(encoded["frequency"], "weekly");
-        let decoded: SnapshotJob = serde_json::from_value(encoded).unwrap();
-        assert_eq!(decoded, job);
-        assert!(serde_json::from_value::<SnapshotJob>(serde_json::json!({
-            "schedulerId": "s1",
-            "version": "bad",
-            "frequency": "weekly"
-        }))
-        .is_err());
-        assert!(serde_json::from_value::<SnapshotJob>(serde_json::json!({
-            "schedulerId": "s1",
-            "version": 1,
-            "frequency": "bad"
-        }))
-        .is_err());
+        assert_eq!(job.frequency, TopicSnapshotFrequency::Weekly);
+        assert_eq!(job.hour, Some(1));
     }
 }

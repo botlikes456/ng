@@ -928,4 +928,147 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn invalid_default_value_is_rejected_in_schema() {
+        let topic = Topic {
+            name: "t".to_string(),
+            factors: vec![Factor {
+                name: "amount".to_string(),
+                factor_type: Some(FactorType::Number),
+                default_value: Some("not-a-number".to_string()),
+                ..Factor::default()
+            }],
+            ..Topic::default()
+        };
+        assert!(TopicSchema::new(topic).is_err());
+    }
+
+    #[tokio::test]
+    async fn schema_encrypt_decrypt_and_prepare_error_paths() {
+        let topic = Topic {
+            name: "t".to_string(),
+            factors: vec![Factor {
+                name: "secret".to_string(),
+                factor_type: Some(FactorType::Text),
+                encrypt: Some(FactorEncryptMethod::Aes256Pkcs5Padding),
+                ..Factor::default()
+            }],
+            ..Topic::default()
+        };
+        let schema = TopicSchema::new(topic).unwrap();
+        let failing_encryption = Arc::new(
+            crate::encryption::EncryptionService::with_keys(None, "short", "short"),
+        );
+        let ctx = DataContext::new(crate::Principal::new("t"))
+            .with_encryption(failing_encryption);
+        let mut row = Row::new();
+        row.insert("secret".to_string(), Value::String("plain".into()));
+        assert!(schema.encrypt(&mut row, &ctx).await.is_err());
+        assert!(schema.decrypt(&mut row, &ctx).await.is_err());
+        assert!(schema.prepare_trigger_data(&mut row, &ctx).await.is_err());
+        assert!(schema.prepare_action_data(&mut row, &ctx).await.is_err());
+
+        // apply_encrypt_factors error propagation and nested array recursion.
+        let encrypt_topic = Topic {
+            name: "t".to_string(),
+            factors: vec![Factor {
+                name: "items.secret".to_string(),
+                factor_type: Some(FactorType::Text),
+                encrypt: Some(FactorEncryptMethod::MaskMail),
+                ..Factor::default()
+            }],
+            ..Topic::default()
+        };
+        let schema = TopicSchema::new(encrypt_topic).unwrap();
+        let mut resolved: HashMap<FactorEncryptMethod, Arc<dyn Encryptor>> = HashMap::new();
+        resolved.insert(
+            FactorEncryptMethod::MaskMail,
+            Arc::new(UnitEncryptor {
+                fail_encrypt: false,
+                fail_decrypt: true,
+            }),
+        );
+        let mut inner = IndexMap::new();
+        inner.insert("secret".to_string(), Value::String("enc:bad".into()));
+        let mut row = Row::new();
+        row.insert(
+            "items".to_string(),
+            Value::Array(vec![Value::Array(vec![Value::Object(inner.clone())])]),
+        );
+        assert!(schema
+            .apply_encrypt_factors(&mut row, &resolved, true)
+            .is_err());
+        assert!(schema
+            .apply_encrypt_factors(&mut Row::new(), &resolved, false)
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn extract_path_and_aid_recursion_cover_nested_values() {
+        let mut nested = IndexMap::new();
+        nested.insert("value".to_string(), Value::Int(1));
+        let mut row = Row::new();
+        row.insert("outer".to_string(), Value::Object(nested));
+        assert!(extract_path(&row, &["outer".to_string(), "missing".to_string()]).is_none());
+        assert!(extract_path(&row, &["outer".to_string(), "value".to_string()]).is_some());
+
+        let mut child = IndexMap::new();
+        child.insert("leaf".to_string(), Value::Int(1));
+        let mut object = IndexMap::new();
+        object.insert("object".to_string(), Value::Object(child.clone()));
+        object.insert(
+            "array".to_string(),
+            Value::Array(vec![
+                Value::Object(child.clone()),
+                Value::Array(vec![Value::Object(child.clone())]),
+            ]),
+        );
+        let ids = crate::internal_id::SequenceIdGenerator::new(1);
+        aid_object(&mut object, &[], &ids).await.unwrap();
+        assert!(object.get(AID_ME).is_some());
+    }
+
+    struct FailAfterOneId(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::internal_id::IdGenerator for FailAfterOneId {
+        async fn next_id(&self) -> Result<i64, DataError> {
+            let call = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if call == 0 {
+                Ok(1)
+            } else {
+                Err(DataError::id_generation("id boom"))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn aid_recursion_propagates_id_errors() {
+        let mut child = IndexMap::new();
+        child.insert("leaf".to_string(), Value::Int(1));
+        let mut object = IndexMap::new();
+        object.insert(
+            "array".to_string(),
+            Value::Array(vec![
+                Value::Object(child.clone()),
+                Value::Array(vec![Value::Object(child.clone())]),
+            ]),
+        );
+        let ids = FailAfterOneId(std::sync::atomic::AtomicUsize::new(0));
+        assert!(aid_object(&mut object, &[], &ids).await.is_err());
+
+        let mut nested_object = IndexMap::new();
+        nested_object.insert(
+            "array".to_string(),
+            Value::Array(vec![Value::Array(vec![Value::Object(child.clone())])]),
+        );
+        let ids = FailAfterOneId(std::sync::atomic::AtomicUsize::new(0));
+        assert!(aid_object(&mut nested_object, &[], &ids).await.is_err());
+
+        let mut object = IndexMap::new();
+        object.insert("inner".to_string(), Value::Object(child));
+        let ids = FailAfterOneId(std::sync::atomic::AtomicUsize::new(0));
+        assert!(aid_object(&mut object, &[], &ids).await.is_err());
+    }
+
 }

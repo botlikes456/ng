@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use ng_model::{FactorType, Row, TopicKind, Value};
 
-use super::error::DataError;
 use super::topic_schema::TopicSchema;
 
 pub const ID_COLUMN: &str = "id_";
@@ -137,7 +136,7 @@ impl TopicShaper {
         }
     }
 
-    pub fn deserialize(&self, row: &Row) -> Result<Row, DataError> {
+    pub fn deserialize(&self, row: &Row) -> Row {
         let topic = self.schema.topic();
         match self.schema.kind() {
             super::topic_schema::TopicSchemaKind::Raw => {
@@ -165,7 +164,7 @@ impl TopicShaper {
                         }
                     }
                     data.insert(RAW_DATA_COLUMN.to_string(), Value::Object(temp));
-                    Ok(data)
+                    data
                 } else {
                     let mut data = self.deserialize_fix_columns(row);
                     data.insert(
@@ -179,7 +178,7 @@ impl TopicShaper {
                             .expect("column factor always maps to a column");
                             self.deserialize_column(row, column, factor.name.trim(), &mut data);
                     }
-                    Ok(data)
+                    data
                 }
             }
             super::topic_schema::TopicSchemaKind::Regular => {
@@ -208,7 +207,7 @@ impl TopicShaper {
                         .expect("column factor always maps to a column");
                         self.deserialize_column(row, column, factor.name.trim(), &mut data);
                 }
-                Ok(data)
+                data
             }
         }
     }

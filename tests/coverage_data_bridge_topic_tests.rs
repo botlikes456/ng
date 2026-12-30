@@ -5416,14 +5416,14 @@ fn topic_shaper_serializes_and_deserializes_all_kinds() {
     ] {
         assert_eq!(empty_serialized.get(key), Some(&Value::Null), "{key}");
     }
-    let deserialized = raw_shaper.deserialize(&serialized).unwrap();
+    let deserialized = raw_shaper.deserialize(&serialized);
     assert_eq!(deserialized.get("address.city"), Some(&Value::String("c".into())));
     assert_eq!(deserialized.get(ID_COLUMN), Some(&Value::Int(1)));
     assert_eq!(
         deserialized.get(RAW_DATA_COLUMN),
         Some(&Value::Object(Row::new()))
     );
-    let empty_deserialized = raw_shaper.deserialize(&Row::new()).unwrap();
+    let empty_deserialized = raw_shaper.deserialize(&Row::new());
     assert_eq!(empty_deserialized.get(ID_COLUMN), Some(&Value::Null));
     assert_eq!(empty_deserialized.get("address.city"), Some(&Value::Null));
 
@@ -5458,13 +5458,13 @@ fn topic_shaper_serializes_and_deserializes_all_kinds() {
     assert!(serialized.get("meta").is_some());
     assert!(serialized.get(ID_COLUMN).is_none());
     assert!(serialized.get("nested.field").is_none());
-    let deserialized = raw_syn_shaper.deserialize(&serialized).unwrap();
+    let deserialized = raw_syn_shaper.deserialize(&serialized);
     assert_eq!(deserialized.get("name"), Some(&Value::String("n".into())));
     assert_eq!(deserialized.get("meta"), None);
     let raw_data = deserialized.get(RAW_DATA_COLUMN).unwrap().as_object().unwrap();
     assert!(raw_data.contains_key("name"));
     assert!(raw_data.contains_key("meta"));
-    let empty = raw_syn_shaper.deserialize(&Row::new()).unwrap();
+    let empty = raw_syn_shaper.deserialize(&Row::new());
     assert_eq!(empty.get("name"), Some(&Value::Null));
     assert_eq!(empty.get("meta"), None);
     assert!(empty.get(RAW_DATA_COLUMN).is_some());
@@ -5492,11 +5492,11 @@ fn topic_shaper_serializes_and_deserializes_all_kinds() {
     assert!(serialized.get(VERSION_COLUMN).is_none());
     assert!(serialized.get(AGGREGATE_ASSIST_COLUMN).is_none());
     assert_eq!(serialized.get(UPDATE_TIME_COLUMN), Some(&Value::Null));
-    let deserialized = regular_shaper.deserialize(&serialized).unwrap();
+    let deserialized = regular_shaper.deserialize(&serialized);
     assert_eq!(deserialized.get("name"), Some(&Value::String("n".into())));
     assert_eq!(deserialized.get(ID_COLUMN), Some(&Value::Int(5)));
     assert!(deserialized.get(VERSION_COLUMN).is_none());
-    let empty = regular_shaper.deserialize(&Row::new()).unwrap();
+    let empty = regular_shaper.deserialize(&Row::new());
     assert_eq!(empty.get(ID_COLUMN), Some(&Value::Null));
     assert_eq!(empty.get("name"), Some(&Value::Null));
 
@@ -5532,7 +5532,7 @@ fn topic_shaper_serializes_and_deserializes_all_kinds() {
     let empty_serialized = agg_shaper.serialize(&Row::new());
     assert_eq!(empty_serialized.get(VERSION_COLUMN), Some(&Value::Null));
     assert_eq!(empty_serialized.get(AGGREGATE_ASSIST_COLUMN), Some(&Value::Null));
-    let deserialized = agg_shaper.deserialize(&serialized).unwrap();
+    let deserialized = agg_shaper.deserialize(&serialized);
     assert_eq!(deserialized.get(VERSION_COLUMN), Some(&Value::Int(3)));
     assert_eq!(
         deserialized
@@ -5541,7 +5541,7 @@ fn topic_shaper_serializes_and_deserializes_all_kinds() {
             .and_then(|o| o.get("total.avg_count")),
         Some(&Value::Int(2))
     );
-    let empty_deserialized = agg_shaper.deserialize(&Row::new()).unwrap();
+    let empty_deserialized = agg_shaper.deserialize(&Row::new());
     assert_eq!(empty_deserialized.get(VERSION_COLUMN), Some(&Value::Null));
     assert_eq!(
         empty_deserialized.get(AGGREGATE_ASSIST_COLUMN),
@@ -5569,7 +5569,7 @@ fn topic_shaper_serializes_and_deserializes_all_kinds() {
     assert_eq!(serialized.get("name"), Some(&Value::String("n".into())));
     assert!(serialized.get(ID_COLUMN).is_none());
     assert!(serialized.get(VERSION_COLUMN).is_none());
-    let deserialized = reg_syn_shaper.deserialize(&serialized).unwrap();
+    let deserialized = reg_syn_shaper.deserialize(&serialized);
     assert_eq!(deserialized.get("name"), Some(&Value::String("n".into())));
     assert!(deserialized.get(ID_COLUMN).is_none());
     assert!(deserialized.get(VERSION_COLUMN).is_none());

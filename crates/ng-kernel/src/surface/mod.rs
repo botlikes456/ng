@@ -301,11 +301,11 @@ impl PipelineSurface {
     async fn unwrap_row(&self, schema: &Arc<TopicSchema>, row: Row) -> Row {
         if schema.kind() == ng_data_kernel::TopicSchemaKind::Raw {
             let mut output = Row::new();
-            for key in ["id_", "tenant_id_", "insert_time_", "update_time_"] {
-                if let Some(value) = row.get(key) {
-                    output.insert(key.to_string(), value.clone());
-                }
-            }
+            output.extend(
+                ["id_", "tenant_id_", "insert_time_", "update_time_"]
+                    .into_iter()
+                    .filter_map(|key| row.get(key).map(|value| (key.to_string(), value.clone()))),
+            );
             if let Some(Value::Object(pure)) = row.get("data_") {
                 for (key, value) in pure {
                     output.insert(key.clone(), value.clone());
@@ -618,13 +618,7 @@ impl PipelineSurface {
     }
 
     fn register_snapshot_job(&self, scheduler: &TopicSnapshotScheduler) {
-        self.snapshot_jobs.remove_job(&scheduler.scheduler_id);
-        if !scheduler.enabled {
-            return;
-        }
-        if let Ok(Some(job)) = crate::topic_snapshot::create_job(scheduler) {
-            self.snapshot_jobs.put_job(job);
-        }
+        register_snapshot_job(&self.snapshot_jobs, scheduler);
     }
 }
 
@@ -1062,4 +1056,48 @@ pub fn route_paths() -> Vec<&'static str> {
         "/pipeline/all/yaml/agent-view",
         "/pipeline/yaml/agent-upsert",
     ]
+}
+
+fn register_snapshot_job(
+    snapshot_jobs: &crate::topic_snapshot::TopicSnapshotJobs,
+    scheduler: &TopicSnapshotScheduler,
+) {
+    snapshot_jobs.remove_job(&scheduler.scheduler_id);
+    if !scheduler.enabled {
+        return;
+    }
+    if let Ok(Some(job)) = crate::topic_snapshot::create_job(scheduler) {
+        snapshot_jobs.put_job(job);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_snapshot_job_skips_disabled_and_incomplete_schedulers() {
+        let jobs = crate::topic_snapshot::TopicSnapshotJobs::new();
+        let disabled = TopicSnapshotScheduler::default();
+        register_snapshot_job(&jobs, &disabled);
+        assert!(jobs.get_job(&disabled.scheduler_id).is_none());
+
+        let mut blank_topic = TopicSnapshotScheduler {
+            scheduler_id: "blank-topic".into(),
+            enabled: true,
+            ..TopicSnapshotScheduler::default()
+        };
+        blank_topic.topic_id = TopicId::default();
+        register_snapshot_job(&jobs, &blank_topic);
+        assert!(jobs.get_job(&blank_topic.scheduler_id).is_none());
+
+        let valid = TopicSnapshotScheduler {
+            scheduler_id: "valid".into(),
+            topic_id: TopicId::new("topic-1"),
+            enabled: true,
+            ..TopicSnapshotScheduler::default()
+        };
+        register_snapshot_job(&jobs, &valid);
+        assert!(jobs.get_job(&valid.scheduler_id).is_some());
+    }
 }

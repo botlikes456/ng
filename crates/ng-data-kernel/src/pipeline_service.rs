@@ -900,4 +900,38 @@ mod tests {
             .is_err());
     }
 
+    #[tokio::test]
+    async fn pipeline_update_id_errors_and_post_update_find_errors() {
+        let context = crate::DataContext::new(crate::Principal::new("tenant-1"));
+        let storage = Arc::new(TestStorage::new());
+        let service = PipelineService::new(storage.clone());
+        let mut created = pipeline_with_blank_ids();
+        let created = service.create(&mut created, &context).await.unwrap();
+        assert!(!created.pipeline_id.as_str().is_empty());
+
+        let mut update_ids = created.clone();
+        update_ids.stages[0].stage_id = Default::default();
+        let failing_ctx = context.clone().with_ids(Arc::new(FailAfterIds {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_after: 0,
+        }));
+        assert!(service.update(&mut update_ids, &failing_ctx).await.is_err());
+
+        // Post-update find_by_id error branches in update_name/update_enablement.
+        for index in 0..2 {
+            let fresh = PipelineService::new(storage.clone());
+            storage.fail_at(Some(2));
+            let result = if index == 0 {
+                fresh
+                    .update_name(&created.pipeline_id, "renamed", &context)
+                    .await
+            } else {
+                fresh
+                    .update_enablement(&created.pipeline_id, false, &context)
+                    .await
+            };
+            assert!(result.is_err());
+        }
+    }
+
 }

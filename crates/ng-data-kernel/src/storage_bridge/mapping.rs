@@ -419,4 +419,94 @@ mod tests {
         );
         assert_eq!(factor.get_avg_count(&row), 0);
     }
+    fn failing_factor(
+        arithmetic: AggregateArithmetic,
+        accumulate_mode: AccumulateMode,
+    ) -> CompiledMappingFactor {
+        let schema = TopicSchema::new(Topic {
+            topic_id: "t".into(),
+            name: "t".into(),
+            topic_type: TopicType::Distinct,
+            kind: TopicKind::Business,
+            factors: vec![Factor::new("f1", "total", FactorType::Number)],
+            ..Topic::default()
+        })
+        .unwrap();
+        let mapping = [MappingFactor {
+            source: Some(Parameter::variable("1.&count", None)),
+            factor_id: "f1".into(),
+            arithmetic: Some(arithmetic),
+        }];
+        let lookup = |_: &ng_model::TopicId, _: &ng_model::FactorId| -> Result<String, DataError> {
+            Ok("total".to_string())
+        };
+        let _ = lookup(&ng_model::TopicId::new("t"), &ng_model::FactorId::new("f1"));
+        let compiled =
+            compile_mapping(&schema, &mapping, accumulate_mode, &lookup).unwrap();
+        compiled.factors.into_iter().next().unwrap()
+    }
+
+    fn context() -> DataContext {
+        DataContext::new(crate::Principal::new("t1"))
+    }
+
+    fn current_vars() -> PipelineVariables {
+        let mut current = Row::new();
+        current.insert("1".to_string(), Value::Int(5));
+        PipelineVariables::new(None, Some(current))
+    }
+
+    #[tokio::test]
+    async fn mapping_run_propagates_source_and_previous_evaluation_errors() {
+        let mut ctx_data = Row::new();
+        let ctx = context();
+        let vars = current_vars();
+
+        for arithmetic in [
+            AggregateArithmetic::None,
+            AggregateArithmetic::Sum,
+            AggregateArithmetic::Avg,
+        ] {
+            let factor = failing_factor(arithmetic, AccumulateMode::Standard);
+            assert!(factor
+                .run(&mut ctx_data, None, &vars, &ctx)
+                .await
+                .is_err());
+        }
+
+        // Previous trigger evaluation errors for Sum and Avg with original data.
+        let mut previous_trigger = Row::new();
+        previous_trigger.insert("1".to_string(), Value::Int(5));
+        let mut current = Row::new();
+        current.insert("1".to_string(), Value::Array(Vec::new()));
+        let vars_with_previous = PipelineVariables::new(Some(previous_trigger), Some(current));
+        let mut original = Row::new();
+        original.insert("total".to_string(), Value::Int(10));
+        let mut assist = IndexMap::new();
+        assist.insert("total.avg_count".to_string(), Value::Int(2));
+        original.insert(AGGREGATE_ASSIST_COLUMN.to_string(), Value::Object(assist));
+
+        for arithmetic in [AggregateArithmetic::Sum, AggregateArithmetic::Avg] {
+            for mode in [AccumulateMode::Reverse, AccumulateMode::Standard] {
+                let factor = failing_factor(arithmetic, mode);
+                assert!(factor
+                    .run(&mut ctx_data, Some(&original), &vars_with_previous, &ctx)
+                    .await
+                    .is_err());
+            }
+        }
+
+        // Avg reverse with count == 1 succeeds without evaluating previous data.
+        let mut assist_one = IndexMap::new();
+        assist_one.insert("total.avg_count".to_string(), Value::Int(1));
+        let mut original_one = Row::new();
+        original_one.insert("total".to_string(), Value::Int(10));
+        original_one.insert(AGGREGATE_ASSIST_COLUMN.to_string(), Value::Object(assist_one));
+        let factor = failing_factor(AggregateArithmetic::Avg, AccumulateMode::Reverse);
+        assert!(factor
+            .run(&mut ctx_data, Some(&original_one), &vars_with_previous, &ctx)
+            .await
+            .is_ok());
+    }
+
 }

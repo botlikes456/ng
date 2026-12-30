@@ -353,3 +353,27 @@ pub(crate) fn compare_comparable(
         ))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exchange_value_propagates_type_mismatch_errors() {
+        let mut state = ExtremumState {
+            has_datetime: true,
+            ..ExtremumState::default()
+        };
+        assert!(exchange_value(&mut state, &Value::Int(1), true, "k", "c").is_err());
+        let mut state = ExtremumState {
+            has_date: true,
+            ..ExtremumState::default()
+        };
+        assert!(exchange_value(&mut state, &Value::Int(1), false, "k", "c").is_err());
+        let mut state = ExtremumState {
+            has_time: true,
+            ..ExtremumState::default()
+        };
+        assert!(exchange_value(&mut state, &Value::Int(1), true, "k", "c").is_err());
+    }
+}

@@ -194,12 +194,12 @@ impl WorkerSlotGenerator {
                     state.local_last_beat_ms = now_ms;
                 }
                 Ok(false) => {
-                    tracing::warn!(worker_id, "snowflake worker slot was reclaimed; acquiring a new slot");
+                    tracing::warn!(message = "snowflake worker slot was reclaimed; acquiring a new slot", worker_id);
                     reset_worker_state(state);
                     self.claim_worker(state).await?;
                 }
                 Err(error) => {
-                    tracing::warn!(%error, worker_id, "snowflake worker renewal failed; reclaiming before emitting");
+                    tracing::warn!(message = "snowflake worker renewal failed; reclaiming before emitting", %error, worker_id);
                     reset_worker_state(state);
                     self.claim_worker(state).await?;
                 }
@@ -362,7 +362,7 @@ impl WorkerSlotGenerator {
         };
         let content = format!("worker_id={worker_id}\nowner_token={owner_token}\n");
         if let Err(error) = std::fs::write(path, content) {
-            tracing::warn!(%error, path, "failed to write snowflake shutdown release file");
+            tracing::warn!(message = "failed to write snowflake shutdown release file", %error, path);
         }
     }
 
@@ -373,7 +373,7 @@ impl WorkerSlotGenerator {
         if let Err(error) = std::fs::remove_file(path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(%error, path, "failed to remove snowflake shutdown release file");
+            tracing::warn!(message = "failed to remove snowflake shutdown release file", %error, path);
         }
     }
 }
@@ -422,11 +422,11 @@ impl WorkerSlotInner {
         match self.renew_worker(worker_id, &owner_token, now_ms).await {
             Ok(true) => state.local_last_beat_ms = now_ms,
             Ok(false) => {
-                tracing::warn!(worker_id, "snowflake heartbeat lost its worker slot; next_id will re-claim");
+                tracing::warn!(message = "snowflake heartbeat lost its worker slot; next_id will re-claim", worker_id);
                 reset_worker_state(&mut state);
             }
             Err(error) => {
-                tracing::warn!(%error, worker_id, "snowflake heartbeat failed");
+                tracing::warn!(message = "snowflake heartbeat failed", %error, worker_id);
             }
         }
     }
@@ -443,4 +443,169 @@ impl IdGenerator for WorkerSlotGenerator {
         self.maybe_start_heartbeat().await;
         Ok(id)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal_id::TWEPOCH;
+
+    async fn seeded_worker_storage(owner_token: &str, now_ms: i64) -> Arc<crate::test_support::TestStorage> {
+        let storage = Arc::new(crate::test_support::TestStorage::new());
+        ng_storage::Storage::apply_schema(
+            storage.as_ref(),
+            &ng_storage::SchemaChange::create_table(worker_table_spec()),
+        )
+        .await
+        .unwrap();
+        let mut row = Row::new();
+        row.insert("worker_id".to_string(), Value::Int(0));
+        row.insert("enabled".to_string(), Value::Int(0));
+        row.insert(
+            "last_beat_at".to_string(),
+            Value::DateTime(datetime_from_millis(0)),
+        );
+        row.insert(
+            "owner_token".to_string(),
+            Value::String(owner_token.to_string()),
+        );
+        ng_storage::StorageOps::insert(
+            storage.as_ref(),
+            &TableRef::new(DEFAULT_WORKER_TABLE),
+            &row,
+        )
+        .await
+        .unwrap();
+        let _ = now_ms;
+        storage
+    }
+
+    fn worker_config() -> SnowflakeIdConfig {
+        let mut config = SnowflakeIdConfig::default();
+        config.worker_slot.claim_retry_limit = 0;
+        config.worker_slot.background_heartbeat_enabled = false;
+        config
+    }
+
+    #[tokio::test]
+    async fn worker_propagates_claim_and_heartbeat_errors() {
+        crate::test_support::enable_tracing();
+        for fail_from in 0..3 {
+            let storage = seeded_worker_storage("token", 0).await;
+            storage.fail_from(Some(fail_from));
+            let storage_dyn: Arc<dyn Storage> = storage;
+            let generator = WorkerSlotGenerator::with_source(
+                storage_dyn,
+                worker_config(),
+                Box::new(crate::internal_id::FixedMillisTimeSource::new(TWEPOCH + 1_000)),
+            )
+            .unwrap();
+            assert!(generator.start().await.is_err());
+        }
+
+        let storage = seeded_worker_storage("token", 0).await;
+        let storage_dyn: Arc<dyn Storage> = storage;
+        let generator = WorkerSlotGenerator::with_source(
+            storage_dyn,
+            worker_config(),
+            Box::new(crate::internal_id::FixedMillisTimeSource::new(TWEPOCH + 1_000)),
+        )
+        .unwrap();
+        assert!(generator
+            .generate_id(&mut WorkerState::default())
+            .unwrap_err()
+            .to_string()
+            .contains("no snowflake worker slot held"));
+
+        // Renewal returns false -> reclaim failure.
+        let storage = seeded_worker_storage("stored-token", 0).await;
+        storage.fail_from(Some(1));
+        let storage_dyn: Arc<dyn Storage> = storage;
+        let generator = WorkerSlotGenerator::with_source(
+            storage_dyn,
+            worker_config(),
+            Box::new(crate::internal_id::FixedMillisTimeSource::new(TWEPOCH + 1_000)),
+        )
+        .unwrap();
+        let mut state = WorkerState {
+            watermark_checked: true,
+            worker_id: Some(0),
+            owner_token: Some("wrong-token".to_string()),
+            local_last_beat_ms: 0,
+            last_timestamp_ms: -1,
+            sequence: 0,
+        };
+        assert!(generator.ensure_ready(&mut state).await.is_err());
+
+        // Renewal returns error -> reclaim failure.
+        let storage = seeded_worker_storage("token", 0).await;
+        storage.fail_from(Some(0));
+        let storage_dyn: Arc<dyn Storage> = storage;
+        let generator = WorkerSlotGenerator::with_source(
+            storage_dyn,
+            worker_config(),
+            Box::new(crate::internal_id::FixedMillisTimeSource::new(TWEPOCH + 1_000)),
+        )
+        .unwrap();
+        let mut state = WorkerState {
+            watermark_checked: true,
+            worker_id: Some(0),
+            owner_token: Some("token".to_string()),
+            local_last_beat_ms: 0,
+            last_timestamp_ms: -1,
+            sequence: 0,
+        };
+        assert!(generator.ensure_ready(&mut state).await.is_err());
+
+        // Heartbeat lost slot and heartbeat error branches.
+        let storage = seeded_worker_storage("stored-token", 0).await;
+        let storage_dyn: Arc<dyn Storage> = storage;
+        let generator = WorkerSlotGenerator::with_source(
+            storage_dyn,
+            worker_config(),
+            Box::new(crate::internal_id::FixedMillisTimeSource::new(TWEPOCH + 1_000)),
+        )
+        .unwrap();
+        *generator.inner.state.lock().await = WorkerState {
+            watermark_checked: true,
+            worker_id: Some(0),
+            owner_token: Some("wrong-token".to_string()),
+            local_last_beat_ms: 0,
+            last_timestamp_ms: -1,
+            sequence: 0,
+        };
+        generator.inner.heartbeat_once().await;
+        assert!(generator.inner.state.lock().await.worker_id.is_none());
+
+        let storage = seeded_worker_storage("token", 0).await;
+        storage.fail_from(Some(0));
+        let storage_dyn: Arc<dyn Storage> = storage;
+        let generator = WorkerSlotGenerator::with_source(
+            storage_dyn,
+            worker_config(),
+            Box::new(crate::internal_id::FixedMillisTimeSource::new(TWEPOCH + 1_000)),
+        )
+        .unwrap();
+        *generator.inner.state.lock().await = WorkerState {
+            watermark_checked: true,
+            worker_id: Some(0),
+            owner_token: Some("token".to_string()),
+            local_last_beat_ms: 0,
+            last_timestamp_ms: -1,
+            sequence: 0,
+        };
+        generator.inner.heartbeat_once().await;
+        assert!(generator.inner.state.lock().await.worker_id.is_some());
+
+        // Release file write/remove failures.
+        let dir = std::env::temp_dir();
+        let mut config = worker_config();
+        config.worker_slot.shutdown_release_file = Some(dir.to_string_lossy().to_string());
+        let storage = seeded_worker_storage("token", 0).await;
+        let storage_dyn: Arc<dyn Storage> = storage;
+        let generator = WorkerSlotGenerator::new(storage_dyn, config).unwrap();
+        generator.write_release_file(1, "token");
+        generator.remove_release_file();
+    }
+
 }

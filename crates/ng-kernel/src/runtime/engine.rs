@@ -103,7 +103,7 @@ impl Engine {
                 .dispatch_prepared(schema, trigger, tenant_id, Some(trace), target_pipeline_id)
                 .await
             {
-                tracing::error!(%error, "failed to dispatch asynchronously triggered pipelines");
+                tracing::error!(message = "failed to dispatch asynchronously triggered pipelines", %error);
             }
         });
         Ok(TriggerOutcome {
@@ -225,7 +225,7 @@ impl EngineInner {
             let tenant_id = tenant_id.clone();
             tokio::spawn(async move {
                 if let Err(error) = sink.emit(log, &tenant_id).await {
-                    tracing::error!(%error, "failed to persist monitor log asynchronously");
+                    tracing::error!(message = "failed to persist monitor log asynchronously", %error);
                 }
             });
             Ok(())
@@ -317,7 +317,8 @@ impl EngineInner {
                 trace_id: trace_id.clone(),
                 data_id: trigger.internal_data_id,
                 depth: 0,
-            })?;
+            })
+            .expect("initial depth 0 is within recursion limit");
         }
         let mut handled = 0usize;
         while let Some(context) = queue.pop() {
@@ -363,7 +364,8 @@ impl EngineInner {
                         trace_id: context.trace_id.clone(),
                         data_id: item.trigger.internal_data_id,
                         depth: context.depth + 1,
-                    })?;
+                    })
+                    .expect("child depth is bounded by handled contexts");
                 }
             }
         }

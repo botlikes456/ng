@@ -626,4 +626,63 @@ mod tests {
             .is_err());
     }
 
+    #[tokio::test]
+    async fn topic_service_covers_update_structure_and_schema_errors() {
+        let context = crate::DataContext::new(crate::Principal::new("tenant-1"));
+        let storage = Arc::new(TestStorage::new());
+        let resolver = Arc::new(crate::storage_resolver::StaticStorageResolver::new());
+        let failing_storage = Arc::new(TestStorage::new());
+        resolver.insert(
+            ng_model::DataSourceId::new("ds-fail"),
+            failing_storage.clone(),
+            None,
+        );
+        let service = TopicService::new(storage.clone(), resolver.clone());
+
+        // Structure sync failure during create.
+        let mut create_topic = topic_with_blank_ids();
+        create_topic.data_source_id = Some(ng_model::DataSourceId::new("ds-fail"));
+        failing_storage.fail_at(Some(0));
+        assert!(service.create(&mut create_topic, &context).await.is_err());
+
+        // Update paths.
+        let no_sync = TopicService::new(storage.clone(), resolver.clone()).with_structure_sync(false);
+        let mut existing = topic_with_blank_ids();
+        no_sync.create(&mut existing, &context).await.unwrap();
+
+        // assign_ids error on update.
+        let mut update_ids = existing.clone();
+        update_ids.factors[0].factor_id = Default::default();
+        let failing_ids_ctx = context.clone().with_ids(Arc::new(FailAfterIds {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_after: 0,
+        }));
+        assert!(no_sync.update(&mut update_ids, &failing_ids_ctx).await.is_err());
+
+        // Invalid schema error during update.
+        let mut invalid_update = existing.clone();
+        invalid_update.name = "   ".to_string();
+        assert!(no_sync.update(&mut invalid_update, &context).await.is_err());
+
+        // Structure sync update/create errors.
+        let sync_service = TopicService::new(storage.clone(), resolver.clone());
+        let mut stored_with_ds = existing.clone();
+        stored_with_ds.topic_id = TopicId::new("stored-ds");
+        stored_with_ds.data_source_id = Some(ng_model::DataSourceId::new("ds-fail"));
+        no_sync.create(&mut stored_with_ds, &context).await.unwrap();
+        failing_storage.fail_at(Some(0));
+        assert!(sync_service.update(&mut stored_with_ds, &context).await.is_err());
+        let mut with_ds = existing.clone();
+        with_ds.topic_id = TopicId::new("new-ds");
+        with_ds.data_source_id = Some(ng_model::DataSourceId::new("ds-fail"));
+        failing_storage.fail_at(Some(0));
+        assert!(sync_service.update(&mut with_ds, &context).await.is_err());
+
+        let mut renamed = existing.clone();
+        renamed.name = "renamed".to_string();
+        renamed.data_source_id = Some(ng_model::DataSourceId::new("ds-fail"));
+        failing_storage.fail_at(Some(0));
+        assert!(sync_service.update(&mut renamed, &context).await.is_err());
+    }
+
 }

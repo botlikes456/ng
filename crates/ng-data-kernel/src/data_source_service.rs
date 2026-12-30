@@ -197,6 +197,32 @@ mod tests {
         assert!(data_source.params.is_empty());
     }
     #[tokio::test]
+    async fn find_by_id_returns_stored_data_source() {
+        use ng_storage::StorageOps;
+        let storage = std::sync::Arc::new(ng_backend::memory::MemoryStorage::new());
+        let mut row = Row::new();
+        row.insert(
+            "data_source_id".to_string(),
+            Value::String("ds-1".to_string()),
+        );
+        row.insert(
+            "data_source_type".to_string(),
+            Value::String("postgres".to_string()),
+        );
+        storage
+            .insert(&TableRef::new("data_sources"), &row)
+            .await
+            .unwrap();
+        let service = DataSourceService::new(storage);
+        let found = service
+            .find_by_id(&DataSourceId::new("ds-1"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.data_source_id.as_str(), "ds-1");
+    }
+
+    #[tokio::test]
     async fn find_by_id_propagates_storage_errors() {
         let storage = std::sync::Arc::new(crate::test_support::TestStorage::new());
         storage.fail_at(Some(0));

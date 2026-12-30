@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ng_data_kernel::storage_bridge::{CompiledMapping, StorageCondition};
+use ng_data_kernel::storage_bridge::CompiledMapping;
 use ng_data_kernel::{DataContext, DataError, PipelineVariables, TopicDataService, TopicSchema};
 use crate::action::retry::run_insert_or_merge;
 use crate::action::{ActionExecution, TriggeredPipeline, touched_row};
@@ -132,12 +132,12 @@ pub(crate) async fn do_update_into(
     let variables = &*exec.variables;
     let log = &mut *exec.log;
     let triggered = &mut *exec.triggered;
+    let id = row_id(original)?;
     let mut updated = prepare_update_data(schema, mapping, original, variables, ctx).await?;
     let (count, _) = service.update_by_id_and_version(&mut updated, None).await?;
     if count == 0 {
         return Ok(false);
     }
-    let id = row_id(&updated)?;
     log.update_count = 1;
     touched_row(log, &updated);
     triggered.push(TriggeredPipeline {
@@ -152,7 +152,7 @@ pub(crate) async fn insert_or_merge_locked(
     service: &TopicDataService,
     schema: &Arc<TopicSchema>,
     mapping: &CompiledMapping,
-    by: &StorageCondition,
+    criteria: &ng_storage::Criteria,
     exec: &mut ActionExecution<'_>,
     allow_insert: bool,
 ) -> Result<(), KernelError> {
@@ -160,13 +160,12 @@ pub(crate) async fn insert_or_merge_locked(
     let variables = &*exec.variables;
     let log = &mut *exec.log;
     let triggered = &mut *exec.triggered;
-    let criteria = by.to_criteria(variables, ctx).await?;
     let rows = session
-        .find(&ng_storage::FindRequest::new(service.table().clone()).criteria(criteria))
+        .find(&ng_storage::FindRequest::new(service.table().clone()).criteria(criteria.clone()))
         .await?;
     let mut data_rows = Vec::with_capacity(rows.len());
     for row in &rows {
-        data_rows.push(service.shaper().deserialize(row)?);
+        data_rows.push(service.shaper().deserialize(row));
     }
     match data_rows.len() {
         0 => {
@@ -211,7 +210,7 @@ pub(crate) async fn insert_or_merge_locked(
                     "Data not found on doing last try to update",
                 )
             })?;
-            let mut locked_original = service.shaper().deserialize(&locked)?;
+            let mut locked_original = service.shaper().deserialize(&locked);
             let mut updated =
                 prepare_update_data(schema, mapping, &locked_original, variables, ctx).await?;
             if service.is_versioned() {
@@ -401,4 +400,326 @@ mod tests {
             .await
             .is_err());
     }
+    #[tokio::test]
+    async fn insert_or_merge_locked_propagates_prepare_id_and_row_errors() {
+        use ng_backend::memory::MemoryStorage;
+        use ng_data_kernel::storage_bridge::compile_mapping;
+        use ng_data_kernel::{
+            PipelineService, StaticStorageResolver, TopicDataService, TopicSchema, TopicService,
+        };
+        use crate::config::KernelConfig;
+        use ng_data_kernel::Principal;
+        use ng_model::{
+            AccumulateMode, FactorType, MappingFactor, MonitorLogAction, Parameter, Topic, TopicKind,
+            TopicType,
+        };
+        use ng_storage::{Criteria, SchemaChange, Storage};
+
+        let metadata = Arc::new(MemoryStorage::new());
+        let data = Arc::new(MemoryStorage::new());
+        let resolver = Arc::new(StaticStorageResolver::new());
+        resolver.insert("ds1", data.clone(), None);
+        let topic_service = Arc::new(TopicService::new(metadata.clone(), resolver.clone()));
+        let pipeline_service = Arc::new(PipelineService::new(metadata.clone()));
+        let writers = Arc::new(crate::writer::ExternalWriterRegistry::new());
+        let runtime = crate::runtime::KernelRuntime::new(
+            topic_service,
+            pipeline_service,
+            resolver.clone(),
+            writers,
+            KernelConfig::default(),
+        );
+        let clock = FixedClock::new(
+            NaiveDate::from_ymd_opt(2026, 1, 2)
+                .unwrap()
+                .and_hms_opt(3, 4, 5)
+                .unwrap(),
+        );
+        let ctx = DataContext::new(Principal::new("t1"))
+            .with_ids(Arc::new(SequenceIdGenerator::new(1)))
+            .with_clock(Arc::new(clock));
+
+        let make_schema = |encrypt: bool| {
+            let mut factor = ng_model::Factor::new("f1", "secret", FactorType::Text);
+            if encrypt {
+                factor.encrypt = Some(ng_model::FactorEncryptMethod::Aes256Pkcs5Padding);
+            }
+            TopicSchema::new(Topic {
+                topic_id: "t".into(),
+                name: "t".to_string(),
+                topic_type: TopicType::Distinct,
+                kind: TopicKind::Business,
+                data_source_id: Some("ds1".into()),
+                factors: vec![factor],
+                ..Topic::default()
+            })
+            .unwrap()
+        };
+        let lookup = |_: &ng_model::TopicId, _: &ng_model::FactorId| -> Result<String, DataError> {
+            Ok("secret".to_string())
+        };
+        let _ = lookup(&ng_model::TopicId::new("t"), &ng_model::FactorId::new("f1"));
+        let compile = |schema: &TopicSchema| {
+            compile_mapping(
+                schema,
+                &[MappingFactor {
+                    source: Some(Parameter::constant("hello")),
+                    factor_id: "f1".into(),
+                    arithmetic: None,
+                }],
+                AccumulateMode::Standard,
+                &lookup,
+            )
+            .unwrap()
+        };
+
+        // A) prepare_insert_data encryption error.
+        let schema = Arc::new(make_schema(true));
+        data.apply_schema(&SchemaChange::create_table(
+            ng_data_kernel::build_topic_table_spec(schema.topic(), None).unwrap(),
+        ))
+        .await
+        .unwrap();
+        let service = TopicDataService::with_storage(schema.clone(), data.clone(), None, ctx.clone());
+        let mapping = compile(&schema);
+        let failing_ctx = ctx.clone().with_encryption(Arc::new(
+            ng_data_kernel::encryption::EncryptionService::with_keys(None, "short", "short"),
+        ));
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = MonitorLogAction::default();
+        let mut exec = ActionExecution {
+            runtime: &runtime,
+            data_context: &failing_ctx,
+            trace_id: "t",
+            variables: &mut variables,
+            triggered: &mut triggered,
+            log: &mut log,
+            config: &KernelConfig::default(),
+        };
+        let mut session = data.begin().await.unwrap();
+        assert!(insert_or_merge_locked(
+            session.as_mut(),
+            &service,
+            &schema,
+            &mapping,
+            &Criteria::empty(),
+            &mut exec,
+            true,
+        )
+        .await
+        .is_err());
+
+        // B) assign_create_columns id failure.
+        let plain = Arc::new(make_schema(false));
+        let plain_data = Arc::new(MemoryStorage::new());
+        plain_data
+            .apply_schema(&SchemaChange::create_table(
+                ng_data_kernel::build_topic_table_spec(plain.topic(), None).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let plain_service =
+            TopicDataService::with_storage(plain.clone(), plain_data.clone(), None, ctx.clone());
+        let plain_mapping = compile(&plain);
+        let failing_ids_ctx = ctx.clone().with_ids(Arc::new(FailingIds));
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = MonitorLogAction::default();
+        let mut exec = ActionExecution {
+            runtime: &runtime,
+            data_context: &failing_ids_ctx,
+            trace_id: "t",
+            variables: &mut variables,
+            triggered: &mut triggered,
+            log: &mut log,
+            config: &KernelConfig::default(),
+        };
+        let mut session = plain_data.begin().await.unwrap();
+        assert!(insert_or_merge_locked(
+            session.as_mut(),
+            &plain_service,
+            &plain,
+            &plain_mapping,
+            &Criteria::empty(),
+            &mut exec,
+            true,
+        )
+        .await
+        .is_err());
+
+        // C) valid row but prepare_update_data encryption error.
+        let mut seed = Row::new();
+        seed.insert("id_".to_string(), Value::Int(7));
+        seed.insert("secret".to_string(), Value::String("hello".into()));
+        let seed_row = plain_service.shaper().serialize(&seed);
+        ng_storage::StorageOps::insert(data.as_ref(), plain_service.table(), &seed_row)
+            .await
+            .unwrap();
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = MonitorLogAction::default();
+        let mut exec = ActionExecution {
+            runtime: &runtime,
+            data_context: &failing_ctx,
+            trace_id: "t",
+            variables: &mut variables,
+            triggered: &mut triggered,
+            log: &mut log,
+            config: &KernelConfig::default(),
+        };
+        let mut session = data.begin().await.unwrap();
+        assert!(insert_or_merge_locked(
+            session.as_mut(),
+            &service,
+            &schema,
+            &mapping,
+            &Criteria::empty(),
+            &mut exec,
+            true,
+        )
+        .await
+        .is_err());
+
+        // D) malformed id row.
+        let bad_data = Arc::new(MemoryStorage::new());
+        bad_data
+            .apply_schema(&SchemaChange::create_table(
+                ng_data_kernel::build_topic_table_spec(plain.topic(), None).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let mut bad = seed.clone();
+        bad.insert("id_".to_string(), Value::String("bad".into()));
+        let bad_row = plain_service.shaper().serialize(&bad);
+        ng_storage::StorageOps::insert(bad_data.as_ref(), plain_service.table(), &bad_row)
+            .await
+            .unwrap();
+        let bad_service =
+            TopicDataService::with_storage(plain.clone(), bad_data.clone(), None, ctx.clone());
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = MonitorLogAction::default();
+        let mut exec = ActionExecution {
+            runtime: &runtime,
+            data_context: &ctx,
+            trace_id: "t",
+            variables: &mut variables,
+            triggered: &mut triggered,
+            log: &mut log,
+            config: &KernelConfig::default(),
+        };
+        let mut session = bad_data.begin().await.unwrap();
+        assert!(insert_or_merge_locked(
+            session.as_mut(),
+            &bad_service,
+            &plain,
+            &plain_mapping,
+            &Criteria::empty(),
+            &mut exec,
+            true,
+        )
+        .await
+        .is_err());
+
+        // E) versioned row update succeeds.
+        let versioned = Arc::new(
+            TopicSchema::new(Topic {
+                topic_id: "tv".into(),
+                name: "tv".to_string(),
+                topic_type: TopicType::Aggregate,
+                kind: TopicKind::Business,
+                data_source_id: Some("ds1".into()),
+                factors: vec![ng_model::Factor::new("f1", "secret", FactorType::Text)],
+                ..Topic::default()
+            })
+            .unwrap(),
+        );
+        let versioned_data = Arc::new(MemoryStorage::new());
+        versioned_data
+            .apply_schema(&SchemaChange::create_table(
+                ng_data_kernel::build_topic_table_spec(versioned.topic(), None).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let versioned_service = TopicDataService::with_storage(
+            versioned.clone(),
+            versioned_data.clone(),
+            None,
+            ctx.clone(),
+        );
+        let versioned_mapping = compile(&versioned);
+        let mut versioned_seed = Row::new();
+        versioned_seed.insert("id_".to_string(), Value::Int(9));
+        versioned_seed.insert("secret".to_string(), Value::String("old".into()));
+        versioned_seed.insert("version_".to_string(), Value::Int(1));
+        let stored = versioned_service.shaper().serialize(&versioned_seed);
+        ng_storage::StorageOps::insert(
+            versioned_data.as_ref(),
+            versioned_service.table(),
+            &stored,
+        )
+        .await
+        .unwrap();
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = MonitorLogAction::default();
+        let mut exec = ActionExecution {
+            runtime: &runtime,
+            data_context: &ctx,
+            trace_id: "t",
+            variables: &mut variables,
+            triggered: &mut triggered,
+            log: &mut log,
+            config: &KernelConfig::default(),
+        };
+        let mut session = versioned_data.begin().await.unwrap();
+        insert_or_merge_locked(
+            session.as_mut(),
+            &versioned_service,
+            &versioned,
+            &versioned_mapping,
+            &Criteria::empty(),
+            &mut exec,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(triggered.len(), 1);
+
+        // F) non-versioned row update succeeds.
+        let mut plain_seed = Row::new();
+        plain_seed.insert("id_".to_string(), Value::Int(11));
+        plain_seed.insert("secret".to_string(), Value::String("old".into()));
+        let stored = plain_service.shaper().serialize(&plain_seed);
+        ng_storage::StorageOps::insert(plain_data.as_ref(), plain_service.table(), &stored)
+            .await
+            .unwrap();
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = MonitorLogAction::default();
+        let mut exec = ActionExecution {
+            runtime: &runtime,
+            data_context: &ctx,
+            trace_id: "t",
+            variables: &mut variables,
+            triggered: &mut triggered,
+            log: &mut log,
+            config: &KernelConfig::default(),
+        };
+        let mut session = plain_data.begin().await.unwrap();
+        insert_or_merge_locked(
+            session.as_mut(),
+            &plain_service,
+            &plain,
+            &plain_mapping,
+            &Criteria::empty(),
+            &mut exec,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(triggered.len(), 1);
+    }
+
 }

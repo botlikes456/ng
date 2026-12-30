@@ -13,6 +13,7 @@ use ng_storage::{
 struct TestState {
     calls: Mutex<usize>,
     fail_at: Mutex<Option<usize>>,
+    fail_from: Mutex<Option<usize>>,
 }
 
 impl TestState {
@@ -20,7 +21,13 @@ impl TestState {
         let mut calls = self.calls.lock().unwrap();
         let current = *calls;
         *calls += 1;
-        if *self.fail_at.lock().unwrap() == Some(current) {
+        if *self.fail_at.lock().unwrap() == Some(current)
+            || self
+                .fail_from
+                .lock()
+                .unwrap()
+                .is_some_and(|start| current >= start)
+        {
             return Err(StorageError::backend(
                 BackendKind::Memory,
                 "injected failure",
@@ -47,6 +54,13 @@ impl TestStorage {
     pub(crate) fn fail_at(&self, index: Option<usize>) {
         *self.state.calls.lock().unwrap() = 0;
         *self.state.fail_at.lock().unwrap() = index;
+        *self.state.fail_from.lock().unwrap() = None;
+    }
+
+    pub(crate) fn fail_from(&self, start: Option<usize>) {
+        *self.state.calls.lock().unwrap() = 0;
+        *self.state.fail_at.lock().unwrap() = None;
+        *self.state.fail_from.lock().unwrap() = start;
     }
 }
 
@@ -342,6 +356,10 @@ mod tests {
         // Failure branches for every storage and session method.
         storage.fail_at(Some(0));
         assert!(storage.find(&find).await.is_err());
+        storage.fail_from(Some(0));
+        assert!(storage.find(&find).await.is_err());
+        storage.fail_from(None);
+        storage.fail_at(None);
         storage.fail_at(Some(0));
         assert!(storage.find_one(&find).await.is_err());
         storage.fail_at(Some(0));
@@ -425,4 +443,71 @@ mod tests {
         assert_eq!(storage.capabilities().backend, BackendKind::Memory);
     }
 
+}
+
+pub(crate) struct EnabledSubscriber;
+
+pub(crate) fn enable_tracing() {
+    static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| {
+        let _ = tracing::subscriber::set_global_default(EnabledSubscriber);
+        tracing::callsite::rebuild_interest_cache();
+    });
+}
+
+impl tracing::Subscriber for EnabledSubscriber {
+    fn register_callsite(
+        &self,
+        _metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct IgnoreVisitor;
+        impl tracing::field::Visit for IgnoreVisitor {
+            fn record_debug(
+                &mut self,
+                _field: &tracing::field::Field,
+                _value: &dyn std::fmt::Debug,
+            ) {
+            }
+        }
+        event.record(&mut IgnoreVisitor);
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+#[cfg(test)]
+mod tracing_tests {
+    use super::*;
+
+    #[test]
+    fn enabled_subscriber_records_spans_and_events() {
+        let subscriber = EnabledSubscriber;
+        let id = tracing::span::Id::from_u64(1);
+        tracing::Subscriber::record_follows_from(&subscriber, &id, &id);
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("test_span", value = 1);
+            let _entered = span.enter();
+            span.record("value", 2);
+            tracing::warn!(message = "test event", answer = 42);
+        });
+        enable_tracing();
+    }
 }

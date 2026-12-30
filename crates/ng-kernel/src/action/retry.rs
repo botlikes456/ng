@@ -61,8 +61,16 @@ pub async fn run_insert_or_merge(
                     continue;
                 }
                 if exec.config.retry.enabled && exec.config.retry.force_after_retries {
-                    return last_try(&service, schema, mapping, by, exec, allow_insert, action_id)
-                        .await;
+                    return last_try(
+                        &service,
+                        schema,
+                        mapping,
+                        &criteria,
+                        exec,
+                        allow_insert,
+                        action_id,
+                    )
+                    .await;
                 }
                 return Err(action_error(action_id, "Data not found on do update"));
             }
@@ -80,7 +88,7 @@ async fn last_try(
     service: &ng_data_kernel::TopicDataService,
     schema: &Arc<TopicSchema>,
     mapping: &CompiledMapping,
-    by: &StorageCondition,
+    criteria: &ng_storage::Criteria,
     exec: &mut ActionExecution<'_>,
     allow_insert: bool,
     action_id: &PipelineActionId,
@@ -91,7 +99,7 @@ async fn last_try(
         service,
         schema,
         mapping,
-        by,
+        criteria,
         exec,
         allow_insert,
     )

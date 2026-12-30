@@ -367,67 +367,45 @@ fn convert_row(row: &tokio_postgres::Row) -> Result<Row, StorageError> {
         let name = column.name().to_string();
         let type_name = column.type_().name();
         let value = match type_name {
-            "bool" => row
-                .try_get::<usize, Option<bool>>(index)
-                .map_err(map_pg_error)?
+            "bool" => row.get::<usize, Option<bool>>(index)
                 .map(Value::Bool)
                 .unwrap_or(Value::Null),
-            "int2" => row
-                .try_get::<usize, Option<i16>>(index)
-                .map_err(map_pg_error)?
+            "int2" => row.get::<usize, Option<i16>>(index)
                 .map(|value| Value::Int(value as i64))
                 .unwrap_or(Value::Null),
-            "int4" => row
-                .try_get::<usize, Option<i32>>(index)
-                .map_err(map_pg_error)?
+            "int4" => row.get::<usize, Option<i32>>(index)
                 .map(|value| Value::Int(value as i64))
                 .unwrap_or(Value::Null),
-            "int8" => row
-                .try_get::<usize, Option<i64>>(index)
-                .map_err(map_pg_error)?
+            "int8" => row.get::<usize, Option<i64>>(index)
                 .map(Value::Int)
                 .unwrap_or(Value::Null),
-            "float4" => row
-                .try_get::<usize, Option<f32>>(index)
-                .map_err(map_pg_error)?
+            "float4" => row.get::<usize, Option<f32>>(index)
                 .map(|value| {
                     BigDecimal::from_str(&value.to_string())
                         .map(Value::Decimal)
                         .unwrap_or_else(|_| Value::String(value.to_string()))
                 })
                 .unwrap_or(Value::Null),
-            "float8" => row
-                .try_get::<usize, Option<f64>>(index)
-                .map_err(map_pg_error)?
+            "float8" => row.get::<usize, Option<f64>>(index)
                 .map(|value| {
                     BigDecimal::from_str(&value.to_string())
                         .map(Value::Decimal)
                         .unwrap_or_else(|_| Value::String(value.to_string()))
                 })
                 .unwrap_or(Value::Null),
-            "numeric" => row
-                .try_get::<usize, Option<PgDecimal>>(index)
-                .map_err(map_pg_error)?
+            "numeric" => row.get::<usize, Option<PgDecimal>>(index)
                 .map(|value| Value::Decimal(value.0))
                 .unwrap_or(Value::Null),
-            "date" => row
-                .try_get::<usize, Option<NaiveDate>>(index)
-                .map_err(map_pg_error)?
+            "date" => row.get::<usize, Option<NaiveDate>>(index)
                 .map(Value::Date)
                 .unwrap_or(Value::Null),
-            "time" => row
-                .try_get::<usize, Option<NaiveTime>>(index)
-                .map_err(map_pg_error)?
+            "time" => row.get::<usize, Option<NaiveTime>>(index)
                 .map(Value::Time)
                 .unwrap_or(Value::Null),
-            "timestamp" => row
-                .try_get::<usize, Option<NaiveDateTime>>(index)
-                .map_err(map_pg_error)?
+            "timestamp" => row.get::<usize, Option<NaiveDateTime>>(index)
                 .map(Value::DateTime)
                 .unwrap_or(Value::Null),
-            "json" | "jsonb" => row
-                .try_get::<usize, Option<Json<serde_json::Value>>>(index)
-                .map_err(map_pg_error)?
+            "json" | "jsonb" => row.get::<usize, Option<Json<serde_json::Value>>>(index)
                 .map(|value| Value::from_json(value.0))
                 .unwrap_or(Value::Null),
             _ => row

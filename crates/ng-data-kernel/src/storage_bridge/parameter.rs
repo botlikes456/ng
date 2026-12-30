@@ -604,7 +604,7 @@ fn apply_move_pattern(date: NaiveDateTime, pattern: &str) -> Result<NaiveDateTim
             .map_err(|_| {
                 DataError::invalid_data(format!("invalid move date pattern[{pattern}]"))
             })?;
-        result = apply_move_component(result, flag, operator, number)?;
+        result = apply_move_component(result, flag, operator, number);
     }
     Ok(result)
 }
@@ -668,13 +668,8 @@ fn days_in_month(year: i32, month: u32) -> u32 {
         .unwrap_or(28)
 }
 
-fn apply_move_component(
-    date: NaiveDateTime,
-    flag: MoveFlag,
-    op: char,
-    value: i64,
-) -> Result<NaiveDateTime, DataError> {
-    Ok(match flag {
+fn apply_move_component(date: NaiveDateTime, flag: MoveFlag, op: char, value: i64) -> NaiveDateTime {
+    match flag {
         MoveFlag::Year => move_year(date, op, value),
         MoveFlag::Month => move_month(date, op, value),
         MoveFlag::Day => {
@@ -731,7 +726,7 @@ fn apply_move_component(
                 )
             }
         },
-    })
+    }
 }
 
 fn year_diff(end_date: NaiveDateTime, start_date: NaiveDateTime) -> i64 {
@@ -974,4 +969,29 @@ fn week_of_month(date: NaiveDate) -> i64 {
 
 pub fn parse_date_parameter_value(value: &Value) -> Option<NaiveDate> {
     parse_value_as_date(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn function_arguments_cover_malformed_inputs() {
+        assert_eq!(function_arguments("&yearDiff(2024,2023)", "&yearDiff"), Some(vec!["2024".to_string(), "2023".to_string()]));
+        assert_eq!(function_arguments("&yearDiff", "&yearDiff"), None);
+        assert_eq!(function_arguments("nope", "&yearDiff"), None);
+        assert_eq!(function_arguments("&yearDiff 2024,2023", "&yearDiff"), None);
+        assert_eq!(function_arguments("&yearDiff(2024,2023", "&yearDiff"), None);
+    }
+
+    #[test]
+    fn apply_move_pattern_errors_cover_invalid_components() {
+        let date = NaiveDate::from_ymd_opt(2024, 3, 21)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        assert!(apply_move_pattern(date, "X+1").is_err());
+        assert!(apply_move_pattern(date, "Y+999999999999999999999999").is_err());
+        assert!(apply_move_pattern(date, "Y").is_err());
+    }
 }

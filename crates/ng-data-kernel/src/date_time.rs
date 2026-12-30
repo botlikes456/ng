@@ -976,6 +976,11 @@ mod tests {
             format_masked_date_like("202602151345", &parsed, masked_datetime),
             "202601011345"
         );
+        let parsed = parse_date_for_masking("20260215").unwrap();
+        assert_eq!(
+            format_masked_date_like("202602159", &parsed, masked_date),
+            "20260101"
+        );
         let parsed = parse_date_for_masking("20260215134530").unwrap();
         assert_eq!(
             format_masked_date_like("20260215134530", &parsed, masked_datetime),

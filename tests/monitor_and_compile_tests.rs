@@ -1489,7 +1489,7 @@ impl tracing::Subscriber for AlarmTraceCapture {
         &self,
         _metadata: &'static tracing::Metadata<'static>,
     ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
+        tracing::subscriber::Interest::sometimes()
     }
 
     fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {

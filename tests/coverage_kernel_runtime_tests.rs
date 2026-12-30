@@ -94,7 +94,7 @@ impl tracing::Subscriber for CaptureSubscriber {
         &self,
         _metadata: &'static tracing::Metadata<'static>,
     ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
+        tracing::subscriber::Interest::sometimes()
     }
 
     fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
@@ -403,7 +403,6 @@ enum InsertErrorKind {
     Backend,
 }
 
-#[derive(Default)]
 struct ScriptedState {
     update_zero: AtomicUsize,
     update_apply_zero: AtomicUsize,
@@ -430,7 +429,60 @@ struct ScriptedState {
     session_update_error_message: Mutex<Option<String>>,
     find_one_none_table: Mutex<Option<String>>,
     insert_error: Mutex<Option<(String, InsertErrorKind)>>,
+    insert_error_after: Mutex<Option<(String, usize)>>,
     projection_key_override: Mutex<Option<String>>,
+    op_index: AtomicUsize,
+    fail_at_op: AtomicUsize,
+}
+
+impl ScriptedState {
+    fn check_fail(&self) -> Result<(), StorageError> {
+        let index = self.op_index.fetch_add(1, Ordering::SeqCst);
+        if index == self.fail_at_op.load(Ordering::SeqCst) {
+            return Err(StorageError::backend(
+                BackendKind::Memory,
+                "scripted-op-boom",
+                false,
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for ScriptedState {
+    fn default() -> Self {
+        Self {
+            update_zero: AtomicUsize::new(0),
+            update_apply_zero: AtomicUsize::new(0),
+            delete_zero: AtomicUsize::new(0),
+            update_override: Mutex::new(None),
+            delete_override: Mutex::new(None),
+            session_find_mode: Mutex::new(SessionFindMode::Normal),
+            session_find_one_none: AtomicBool::new(false),
+            session_update_zero: AtomicBool::new(false),
+            session_commit_error: AtomicBool::new(false),
+            find_error_message: Mutex::new(None),
+            find_error_after: AtomicUsize::new(0),
+            find_table_error: Mutex::new(None),
+            find_one_error_message: Mutex::new(None),
+            find_one_table_error: Mutex::new(None),
+            find_one_table_error_after: Mutex::new(None),
+            page_error_message: Mutex::new(None),
+            exists_error_message: Mutex::new(None),
+            update_error_message: Mutex::new(None),
+            delete_error_message: Mutex::new(None),
+            begin_error_message: Mutex::new(None),
+            session_find_one_error_message: Mutex::new(None),
+            session_insert_error_message: Mutex::new(None),
+            session_update_error_message: Mutex::new(None),
+            find_one_none_table: Mutex::new(None),
+            insert_error: Mutex::new(None),
+            insert_error_after: Mutex::new(None),
+            projection_key_override: Mutex::new(None),
+            op_index: AtomicUsize::new(0),
+            fail_at_op: AtomicUsize::new(usize::MAX),
+        }
+    }
 }
 
 struct ScriptedStorage {
@@ -449,6 +501,13 @@ impl ScriptedStorage {
     fn state(&self) -> &ScriptedState {
         &self.state
     }
+
+    fn set_fail_at_op(&self, index: Option<usize>) {
+        self.state.op_index.store(0, Ordering::SeqCst);
+        self.state
+            .fail_at_op
+            .store(index.unwrap_or(usize::MAX), Ordering::SeqCst);
+    }
 }
 
 struct ScriptedSession {
@@ -459,6 +518,7 @@ struct ScriptedSession {
 #[async_trait]
 impl StorageOps for ScriptedStorage {
     async fn find(&self, request: &FindRequest) -> Result<Vec<Row>, StorageError> {
+        self.state.check_fail()?;
         if let Some((table, message)) = self.state.find_table_error.lock().unwrap().clone()
             && request.table.name == table
         {
@@ -498,6 +558,7 @@ impl StorageOps for ScriptedStorage {
     }
 
     async fn find_one(&self, request: &FindRequest) -> Result<Option<Row>, StorageError> {
+        self.state.check_fail()?;
         {
             let mut guard = self.state.find_one_table_error_after.lock().unwrap();
             if let Some((table, message, remaining)) = guard.as_mut()
@@ -539,6 +600,7 @@ impl StorageOps for ScriptedStorage {
     }
 
     async fn page(&self, request: &PageRequest) -> Result<Page<Row>, StorageError> {
+        self.state.check_fail()?;
         if let Some(message) = self.state.page_error_message.lock().unwrap().clone() {
             return Err(StorageError::backend(BackendKind::Memory, message, false));
         }
@@ -546,6 +608,7 @@ impl StorageOps for ScriptedStorage {
     }
 
     async fn count(&self, request: &ng::storage::CountRequest) -> Result<u64, StorageError> {
+        self.state.check_fail()?;
         self.inner.count(request).await
     }
 
@@ -554,6 +617,7 @@ impl StorageOps for ScriptedStorage {
         table: &TableRef,
         criteria: &Criteria,
     ) -> Result<bool, StorageError> {
+        self.state.check_fail()?;
         if let Some(message) = self.state.exists_error_message.lock().unwrap().clone() {
             return Err(StorageError::backend(BackendKind::Memory, message, false));
         }
@@ -561,6 +625,23 @@ impl StorageOps for ScriptedStorage {
     }
 
     async fn insert(&self, table: &TableRef, row: &Row) -> Result<(), StorageError> {
+        self.state.check_fail()?;
+        {
+            let mut guard = self.state.insert_error_after.lock().unwrap();
+            if let Some((name, remaining)) = guard.as_mut()
+                && *name == table.name
+            {
+                *remaining = remaining.saturating_sub(1);
+                if *remaining == 0 {
+                    *guard = None;
+                    return Err(StorageError::backend(
+                        BackendKind::Memory,
+                        "insert-after-boom",
+                        false,
+                    ));
+                }
+            }
+        }
         let error_kind = {
             let guard = self.state.insert_error.lock().unwrap();
             match guard.as_ref() {
@@ -588,10 +669,12 @@ impl StorageOps for ScriptedStorage {
         table: &TableRef,
         rows: &[Row],
     ) -> Result<u64, StorageError> {
+        self.state.check_fail()?;
         self.inner.insert_many(table, rows).await
     }
 
     async fn update(&self, request: &UpdateRequest) -> Result<u64, StorageError> {
+        self.state.check_fail()?;
         if let Some(message) = self.state.update_error_message.lock().unwrap().clone() {
             return Err(StorageError::backend(BackendKind::Memory, message, false));
         }
@@ -623,6 +706,7 @@ impl StorageOps for ScriptedStorage {
     }
 
     async fn delete(&self, request: &DeleteRequest) -> Result<u64, StorageError> {
+        self.state.check_fail()?;
         if let Some(message) = self.state.delete_error_message.lock().unwrap().clone() {
             return Err(StorageError::backend(BackendKind::Memory, message, false));
         }
@@ -650,6 +734,7 @@ impl Storage for ScriptedStorage {
     }
 
     async fn begin(&self) -> Result<Box<dyn StorageSession>, StorageError> {
+        self.state.check_fail()?;
         if let Some(message) = self.state.begin_error_message.lock().unwrap().clone() {
             return Err(StorageError::backend(BackendKind::Memory, message, false));
         }
@@ -660,6 +745,7 @@ impl Storage for ScriptedStorage {
     }
 
     async fn apply_schema(&self, change: &SchemaChange) -> Result<(), StorageError> {
+        self.state.check_fail()?;
         self.inner.apply_schema(change).await
     }
 
@@ -667,14 +753,17 @@ impl Storage for ScriptedStorage {
         &self,
         table: &TableRef,
     ) -> Result<Option<ng::storage::TableSpec>, StorageError> {
+        self.state.check_fail()?;
         self.inner.describe_table(table).await
     }
 
     async fn truncate(&self, table: &TableRef) -> Result<(), StorageError> {
+        self.state.check_fail()?;
         self.inner.truncate(table).await
     }
 
     async fn health_check(&self) -> Result<(), StorageError> {
+        self.state.check_fail()?;
         self.inner.health_check().await
     }
 }
@@ -682,6 +771,7 @@ impl Storage for ScriptedStorage {
 #[async_trait]
 impl StorageOps for ScriptedSession {
     async fn find(&self, request: &FindRequest) -> Result<Vec<Row>, StorageError> {
+        self.state.check_fail()?;
         let mode = *self.state.session_find_mode.lock().unwrap();
         match mode {
             SessionFindMode::Normal => self.inner.find(request).await,
@@ -703,6 +793,7 @@ impl StorageOps for ScriptedSession {
     }
 
     async fn find_one(&self, request: &FindRequest) -> Result<Option<Row>, StorageError> {
+        self.state.check_fail()?;
         if let Some(message) = self
             .state
             .session_find_one_error_message
@@ -719,10 +810,12 @@ impl StorageOps for ScriptedSession {
     }
 
     async fn page(&self, request: &PageRequest) -> Result<Page<Row>, StorageError> {
+        self.state.check_fail()?;
         self.inner.page(request).await
     }
 
     async fn count(&self, request: &ng::storage::CountRequest) -> Result<u64, StorageError> {
+        self.state.check_fail()?;
         self.inner.count(request).await
     }
 
@@ -731,10 +824,12 @@ impl StorageOps for ScriptedSession {
         table: &TableRef,
         criteria: &Criteria,
     ) -> Result<bool, StorageError> {
+        self.state.check_fail()?;
         self.inner.exists(table, criteria).await
     }
 
     async fn insert(&self, table: &TableRef, row: &Row) -> Result<(), StorageError> {
+        self.state.check_fail()?;
         if let Some(message) = self
             .state
             .session_insert_error_message
@@ -752,10 +847,12 @@ impl StorageOps for ScriptedSession {
         table: &TableRef,
         rows: &[Row],
     ) -> Result<u64, StorageError> {
+        self.state.check_fail()?;
         self.inner.insert_many(table, rows).await
     }
 
     async fn update(&self, request: &UpdateRequest) -> Result<u64, StorageError> {
+        self.state.check_fail()?;
         if let Some(message) = self
             .state
             .session_update_error_message
@@ -772,6 +869,7 @@ impl StorageOps for ScriptedSession {
     }
 
     async fn delete(&self, request: &DeleteRequest) -> Result<u64, StorageError> {
+        self.state.check_fail()?;
         self.inner.delete(request).await
     }
 }
@@ -779,6 +877,7 @@ impl StorageOps for ScriptedSession {
 #[async_trait]
 impl StorageSession for ScriptedSession {
     async fn commit(&mut self) -> Result<(), StorageError> {
+        self.state.check_fail()?;
         if self.state.session_commit_error.load(Ordering::SeqCst) {
             return Err(StorageError::backend(BackendKind::Memory, "commit failed", false));
         }
@@ -786,6 +885,7 @@ impl StorageSession for ScriptedSession {
     }
 
     async fn rollback(&mut self) -> Result<(), StorageError> {
+        self.state.check_fail()?;
         self.inner.rollback().await
     }
 }
@@ -6267,4 +6367,1124 @@ async fn scripted_surface_id_generation_error_paths() {
     )
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn action_variants_propagate_missing_data_source_errors() {
+    let harness = setup().await;
+    let topic_no_ds = Topic {
+        name: "no_ds".to_string(),
+        topic_type: TopicType::Distinct,
+        kind: TopicKind::Business,
+        factors: vec![Factor::new("f1", "key", FactorType::Text)],
+        ..Topic::default()
+    };
+    let schema = Arc::new(TopicSchema::new(topic_no_ds.clone()).unwrap());
+    let lookup = |_: &TopicId, _: &FactorId| -> Result<String, DataError> {
+        Err(DataError::invalid_factor("missing"))
+    };
+    let by = ng::data::storage_bridge::compile_storage_joint(
+        &ParameterJoint {
+            joint_type: ParameterJointType::And,
+            filters: Vec::new(),
+        },
+        &schema,
+        &lookup,
+    )
+    .unwrap();
+    let mapping = ng::data::storage_bridge::compile_mapping(
+        &schema,
+        &[MappingFactor {
+            source: Some(Parameter::constant("k")),
+            factor_id: "f1".into(),
+            arithmetic: None,
+        }],
+        AccumulateMode::Standard,
+        &lookup,
+    )
+    .unwrap();
+    let factor = schema.topic().factors[0].clone();
+
+    let actions = vec![
+        CompiledAction::ReadRow {
+            action_id: "r".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            by: by.clone(),
+        },
+        CompiledAction::ReadRows {
+            action_id: "rs".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            by: by.clone(),
+        },
+        CompiledAction::ReadFactor {
+            action_id: "rf".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            factor: factor.clone(),
+            column_name: "key".into(),
+            arithmetic: AggregateArithmetic::None,
+            by: by.clone(),
+        },
+        CompiledAction::ReadFactors {
+            action_id: "rfs".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            factor: factor.clone(),
+            column_name: "key".into(),
+            by: by.clone(),
+        },
+        CompiledAction::Exists {
+            action_id: "ex".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            by: by.clone(),
+        },
+        CompiledAction::DeleteRow {
+            action_id: "dr".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            by: by.clone(),
+        },
+        CompiledAction::DeleteRows {
+            action_id: "drs".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            by: by.clone(),
+        },
+        CompiledAction::InsertRow {
+            action_id: "ir".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            mapping: mapping.clone(),
+        },
+        CompiledAction::InsertOrMergeRow {
+            action_id: "iom".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            by: by.clone(),
+            mapping: mapping.clone(),
+        },
+        CompiledAction::MergeRow {
+            action_id: "mr".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            by: by.clone(),
+            mapping: mapping.clone(),
+        },
+        CompiledAction::WriteFactor {
+            action_id: "wf".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            by: by.clone(),
+            mapping,
+        },
+    ];
+
+    for action in actions {
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = create_action_log_without_uid(&action);
+        let mut exec = ActionExecution {
+            runtime: harness.runtime.as_ref(),
+            data_context: &harness.context,
+            trace_id: "trace",
+            variables: &mut variables,
+            triggered: &mut triggered,
+            log: &mut log,
+            config: &harness.config,
+        };
+        let error = match &action {
+            CompiledAction::ReadRow { .. }
+            | CompiledAction::ReadRows { .. }
+            | CompiledAction::ReadFactor { .. }
+            | CompiledAction::ReadFactors { .. }
+            | CompiledAction::Exists { .. } => {
+                run_read_action(&action, &mut exec).await.unwrap_err()
+            }
+            CompiledAction::DeleteRow { .. } | CompiledAction::DeleteRows { .. } => {
+                run_delete_action(&action, &mut exec).await.unwrap_err()
+            }
+            _ => run_write_action(&action, &mut exec).await.unwrap_err(),
+        };
+        assert!(error.to_string().contains("Data source is not defined"), "{error}");
+    }
+}
+
+async fn compiled_action_execution<'a>(
+    harness: &'a Harness,
+    _action: &CompiledAction,
+    variables: &'a mut PipelineVariables,
+    triggered: &'a mut Vec<ng::kernel::action::TriggeredPipeline>,
+    log: &'a mut MonitorLogAction,
+    ctx: &'a DataContext,
+    config: &'a KernelConfig,
+) -> ActionExecution<'a> {
+    ActionExecution {
+        runtime: harness.runtime.as_ref(),
+        data_context: ctx,
+        trace_id: "trace",
+        variables,
+        triggered,
+        log,
+        config,
+    }
+}
+
+async fn secure_schema_and_row(harness: &Harness) -> (Arc<TopicSchema>, Topic, String) {
+    let mut secure = topic("secure", TopicType::Distinct, vec![factor("secret", FactorType::Text)]);
+    secure.factors[0].encrypt = Some(ng::model::FactorEncryptMethod::Aes256Pkcs5Padding);
+    let secure = create_topic(harness, secure).await;
+    let schema = harness
+        .topics
+        .schema_by_id(&secure.topic_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let factor_id = factor_id(&secure, "secret");
+    insert_row(
+        harness,
+        "secure",
+        &[("secret", Value::String("hello".into()))],
+    )
+    .await;
+    (schema, secure, factor_id)
+}
+
+#[tokio::test]
+async fn read_actions_propagate_decrypt_errors() {
+    let harness = setup().await;
+    let (schema, secure, _) = secure_schema_and_row(&harness).await;
+    let factor = secure.factors[0].clone();
+    let lookup = |_: &TopicId, _: &FactorId| -> Result<String, DataError> {
+        Err(DataError::invalid_factor("missing"))
+    };
+    let by = ng::data::storage_bridge::compile_storage_joint(
+        &ParameterJoint {
+            joint_type: ParameterJointType::And,
+            filters: Vec::new(),
+        },
+        &schema,
+        &lookup,
+    )
+    .unwrap();
+    let actions = vec![
+        CompiledAction::ReadRow {
+            action_id: "rr".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            by: by.clone(),
+        },
+        CompiledAction::ReadRows {
+            action_id: "rrs".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            by: by.clone(),
+        },
+        CompiledAction::ReadFactor {
+            action_id: "rf".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            factor: factor.clone(),
+            column_name: "secret".into(),
+            arithmetic: AggregateArithmetic::None,
+            by: by.clone(),
+        },
+        CompiledAction::ReadFactors {
+            action_id: "rfs".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            variable_name: "v".into(),
+            factor,
+            column_name: "secret".into(),
+            by: by.clone(),
+        },
+    ];
+    let failing_encryption = Arc::new(
+        ng::data::encryption::EncryptionService::with_keys(None, "short", "short"),
+    );
+    let failing_ctx = harness
+        .context
+        .clone()
+        .with_encryption(failing_encryption);
+    let config = KernelConfig {
+        decrypt_factor_value: true,
+        ..harness.config.clone()
+    };
+    for action in actions {
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = create_action_log_without_uid(&action);
+        let mut exec = compiled_action_execution(
+            &harness,
+            &action,
+            &mut variables,
+            &mut triggered,
+            &mut log,
+            &failing_ctx,
+            &config,
+        )
+        .await;
+        let error = run_read_action(&action, &mut exec).await.unwrap_err();
+        assert!(error.to_string().contains("encryptor"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn delete_and_write_actions_propagate_invalid_row_id_and_encrypt_errors() {
+    let harness = setup().await;
+    let plain = topic("items", TopicType::Distinct, vec![factor("key", FactorType::Text)]);
+    let plain = create_topic(&harness, plain).await;
+    let schema = harness
+        .topics
+        .schema_by_id(&plain.topic_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let lookup = |_: &TopicId, _: &FactorId| -> Result<String, DataError> {
+        Err(DataError::invalid_factor("missing"))
+    };
+    let by = ng::data::storage_bridge::compile_storage_joint(
+        &ParameterJoint {
+            joint_type: ParameterJointType::And,
+            filters: Vec::new(),
+        },
+        &schema,
+        &lookup,
+    )
+    .unwrap();
+    let mapping = ng::data::storage_bridge::compile_mapping(
+        &schema,
+        &[MappingFactor {
+            source: Some(Parameter::constant("k")),
+            factor_id: factor_id(&plain, "key").into(),
+            arithmetic: None,
+        }],
+        AccumulateMode::Standard,
+        &lookup,
+    )
+    .unwrap();
+
+    // Insert a row with malformed id_ directly into the data storage.
+    let service = TopicDataService::with_storage(
+        schema.clone(),
+        harness.data.clone(),
+        None,
+        harness.context.clone(),
+    );
+    let mut data = Row::new();
+    data.insert("key".to_string(), Value::String("k".into()));
+    data.insert("id_".to_string(), Value::String("bad".into()));
+    let stored = service.shaper().serialize(&data);
+    ng::storage::StorageOps::insert(harness.data.as_ref(), service.table(), &stored)
+        .await
+        .unwrap();
+
+    for action in [
+        CompiledAction::DeleteRow {
+            action_id: "dr".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            by: by.clone(),
+        },
+        CompiledAction::DeleteRows {
+            action_id: "drs".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            by: by.clone(),
+        },
+        CompiledAction::MergeRow {
+            action_id: "mr".into(),
+            defined_as: json!(null),
+            schema: schema.clone(),
+            by: by.clone(),
+            mapping: mapping.clone(),
+        },
+    ] {
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = create_action_log_without_uid(&action);
+        let mut exec = compiled_action_execution(
+            &harness,
+            &action,
+            &mut variables,
+            &mut triggered,
+            &mut log,
+            &harness.context,
+            &harness.config,
+        )
+        .await;
+        let error = match &action {
+            CompiledAction::DeleteRow { .. } | CompiledAction::DeleteRows { .. } => {
+                run_delete_action(&action, &mut exec).await.unwrap_err()
+            }
+            _ => run_write_action(&action, &mut exec).await.unwrap_err(),
+        };
+        assert!(error.to_string().contains("id"), "{error}");
+    }
+
+    // Encryption failures during insert/update preparation and id generation failure.
+    let (secure_schema, secure, _) = secure_schema_and_row(&harness).await;
+    let failing_encryption = Arc::new(
+        ng::data::encryption::EncryptionService::with_keys(None, "short", "short"),
+    );
+    let failing_ctx = harness.context.clone().with_encryption(failing_encryption);
+    let secure_by = ng::data::storage_bridge::compile_storage_joint(
+        &ParameterJoint {
+            joint_type: ParameterJointType::And,
+            filters: Vec::new(),
+        },
+        &secure_schema,
+        &lookup,
+    )
+    .unwrap();
+    let secure_mapping = ng::data::storage_bridge::compile_mapping(
+        &secure_schema,
+        &[MappingFactor {
+            source: Some(Parameter::constant("hello")),
+            factor_id: factor_id(&secure, "secret").into(),
+            arithmetic: None,
+        }],
+        AccumulateMode::Standard,
+        &lookup,
+    )
+    .unwrap();
+    for action in [
+        CompiledAction::InsertRow {
+            action_id: "ir".into(),
+            defined_as: json!(null),
+            schema: secure_schema.clone(),
+            mapping: secure_mapping.clone(),
+        },
+        CompiledAction::InsertOrMergeRow {
+            action_id: "iom".into(),
+            defined_as: json!(null),
+            schema: secure_schema.clone(),
+            by: secure_by.clone(),
+            mapping: secure_mapping.clone(),
+        },
+    ] {
+        let mut variables = PipelineVariables::new(None, None);
+        let mut triggered = Vec::new();
+        let mut log = create_action_log_without_uid(&action);
+        let mut exec = compiled_action_execution(
+            &harness,
+            &action,
+            &mut variables,
+            &mut triggered,
+            &mut log,
+            &failing_ctx,
+            &harness.config,
+        )
+        .await;
+        let error = run_write_action(&action, &mut exec).await.unwrap_err();
+        assert!(error.to_string().contains("encryptor"), "{error}");
+    }
+
+    // Failing id generator during insert.
+    struct FailingIdGen;
+    #[async_trait]
+    impl ng::data::IdGenerator for FailingIdGen {
+        async fn next_id(&self) -> Result<i64, DataError> {
+            Err(DataError::id_generation("id boom"))
+        }
+    }
+    let failing_ids_ctx = harness.context.clone().with_ids(Arc::new(FailingIdGen));
+    let insert_action = CompiledAction::InsertRow {
+        action_id: "ir-id".into(),
+        defined_as: json!(null),
+        schema: schema.clone(),
+        mapping: mapping.clone(),
+    };
+    let mut variables = PipelineVariables::new(None, None);
+    let mut triggered = Vec::new();
+    let mut log = create_action_log_without_uid(&insert_action);
+    let mut exec = compiled_action_execution(
+        &harness,
+        &insert_action,
+        &mut variables,
+        &mut triggered,
+        &mut log,
+        &failing_ids_ctx,
+        &harness.config,
+    )
+    .await;
+    assert!(run_write_action(&insert_action, &mut exec).await.is_err());
+
+    // by.to_criteria error in insert-or-merge.
+    let bad_condition = ng::data::storage_bridge::compile_storage_condition(
+        &condition(
+            Parameter::variable("x.&count", None),
+            ParameterExpressionOperator::Equals,
+            Some(Parameter::constant("1")),
+        ),
+        &schema,
+        &lookup,
+    )
+    .unwrap();
+    let mut bad_by_ctx = {
+        let mut row = Row::new();
+        row.insert("x".to_string(), Value::Int(5));
+        PipelineVariables::new(None, Some(row))
+    };
+    let bad_action = CompiledAction::InsertOrMergeRow {
+        action_id: "iom-bad".into(),
+        defined_as: json!(null),
+        schema: schema.clone(),
+        by: bad_condition,
+        mapping,
+    };
+    let mut triggered = Vec::new();
+    let mut log = create_action_log_without_uid(&bad_action);
+    let mut exec = compiled_action_execution(
+        &harness,
+        &bad_action,
+        &mut bad_by_ctx,
+        &mut triggered,
+        &mut log,
+        &harness.context,
+        &harness.config,
+    )
+    .await;
+    assert!(run_write_action(&bad_action, &mut exec).await.is_err());
+}
+
+
+
+struct FailingWriter;
+
+#[async_trait]
+impl ExternalWriter for FailingWriter {
+    async fn run(&self, _params: ExternalWriterParams) -> Result<bool, KernelError> {
+        Err(KernelError::writer("writer boom"))
+    }
+}
+
+#[tokio::test]
+async fn zero_timeout_external_writer_propagates_error() {
+    let harness = setup().await;
+    let mut variables = PipelineVariables::new(None, None);
+    let mut triggered = Vec::new();
+    let mut log = MonitorLogAction::default();
+    let action = CompiledAction::WriteToExternal {
+        action_id: "external".into(),
+        defined_as: json!(null),
+        event_code: None,
+        writer: Arc::new(FailingWriter),
+        pat: None,
+        url: None,
+    };
+    let config = KernelConfig {
+        standard_writer_timeout_secs: 0,
+        ..KernelConfig::default()
+    };
+    let mut exec = ActionExecution {
+        runtime: harness.runtime.as_ref(),
+        data_context: &harness.context,
+        trace_id: "trace",
+        variables: &mut variables,
+        triggered: &mut triggered,
+        log: &mut log,
+        config: &config,
+    };
+    let error = run_system_action(&action, &mut exec).await.unwrap_err();
+    assert!(error.to_string().contains("writer boom"), "{error}");
+}
+
+#[tokio::test]
+async fn scripted_surface_additional_route_error_paths() {
+    let harness = setup_scripted_surface(None).await;
+    let mut source = topic(
+        "extra_surface_source",
+        TopicType::Distinct,
+        vec![factor("key", FactorType::Text)],
+    );
+    let source = harness
+        .topics
+        .create(&mut source, &harness.context)
+        .await
+        .unwrap();
+    let mut target = topic(
+        "extra_surface_target",
+        TopicType::Distinct,
+        vec![factor("key", FactorType::Text)],
+    );
+    let target = harness
+        .topics
+        .create(&mut target, &harness.context)
+        .await
+        .unwrap();
+    let mut pipeline = pipeline_with_actions(
+        &source.topic_id,
+        "extra-surface-pipeline",
+        vec![PipelineAction::InsertRow {
+            action_id: Default::default(),
+            topic_id: target.topic_id.clone(),
+            mapping: key_mapping(
+                &source,
+                &target,
+                Parameter::topic_factor(source.topic_id.clone(), factor_id(&source, "key")),
+            ),
+            accumulate_mode: AccumulateMode::Standard,
+        }],
+    );
+    let pipeline = harness
+        .pipelines
+        .create(&mut pipeline, &harness.context)
+        .await
+        .unwrap();
+
+    // Rerun pipeline lookup failure.
+    harness.pipelines.cache().remove(&pipeline.pipeline_id);
+    *harness.metadata.state().find_one_table_error.lock().unwrap() =
+        Some(("pipelines".into(), "rerun-pipeline-lookup-boom".into()));
+    let (status, _) = send_surface_router(
+        &harness.router,
+        Method::GET,
+        &format!(
+            "/topic/data/rerun?topicId={}&dataId=1&pipelineId={}",
+            source.topic_id, pipeline.pipeline_id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    *harness.metadata.state().find_one_table_error.lock().unwrap() = None;
+    harness.pipelines.cache().put(pipeline.clone());
+
+    // save_pipeline topic lookup failure.
+    *harness.metadata.state().find_one_table_error.lock().unwrap() =
+        Some(("topics".into(), "save-pipeline-topic-boom".into()));
+    let (status, _) = send_surface_router(
+        &harness.router,
+        Method::POST,
+        "/pipeline",
+        Some(serde_json::to_value(&pipeline).unwrap()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    *harness.metadata.state().find_one_table_error.lock().unwrap() = None;
+
+    // Agent upsert topic listing failure.
+    *harness.metadata.state().find_table_error.lock().unwrap() =
+        Some(("topics".into(), "agent-upsert-topics-boom".into()));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/pipeline/yaml/agent-upsert")
+        .header("content-type", "application/x-yaml")
+        .body(Body::from(format!(
+            "name: extra-agent\nsourceTopicName: {}\ntype: insert\n",
+            source.name
+        )))
+        .unwrap();
+    let response = harness.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    *harness.metadata.state().find_table_error.lock().unwrap() = None;
+
+    // Agent view by id topic lookup failure.
+    *harness.metadata.state().find_one_table_error.lock().unwrap() =
+        Some(("topics".into(), "agent-view-topic-boom".into()));
+    let (status, _) = send_surface_router(
+        &harness.router,
+        Method::GET,
+        &format!("/pipeline/yaml/agent-view?pipelineId={}", pipeline.pipeline_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    *harness.metadata.state().find_one_table_error.lock().unwrap() = None;
+
+    // Agent view by name resolver topic listing failure.
+    *harness.metadata.state().find_table_error.lock().unwrap() =
+        Some(("topics".into(), "agent-view-name-resolver-boom".into()));
+    let (status, _) = send_surface_router(
+        &harness.router,
+        Method::GET,
+        &format!("/pipeline/name/yaml/agent-view?query_name={}", pipeline.name),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    *harness.metadata.state().find_table_error.lock().unwrap() = None;
+
+    // Rerun dispatch pipeline lookup failure in trigger_prepared.
+    let source_table = harness
+        .topics
+        .schema_of(&source)
+        .await
+        .unwrap()
+        .table_ref(None);
+    let insert_time = NaiveDate::from_ymd_opt(2026, 1, 2)
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    let mut source_row = Row::new();
+    source_row.insert("id_".into(), Value::Int(1));
+    source_row.insert("key".into(), Value::String("k".into()));
+    source_row.insert("tenant_id_".into(), Value::String("tenant-1".into()));
+    source_row.insert("insert_time_".into(), Value::DateTime(insert_time));
+    source_row.insert("update_time_".into(), Value::DateTime(insert_time));
+    harness
+        .data
+        .insert(&source_table, &source_row)
+        .await
+        .unwrap();
+    harness.pipelines.cache().clear();
+    *harness.metadata.state().find_table_error.lock().unwrap() =
+        Some(("pipelines".into(), "rerun-trigger-pipelines-boom".into()));
+    let (status, _) = send_surface_router(
+        &harness.router,
+        Method::GET,
+        &format!("/topic/data/rerun?topicId={}&dataId=1", source.topic_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    *harness.metadata.state().find_table_error.lock().unwrap() = None;
+
+    // Snapshot task topic create failure after target topic creation.
+    *harness.metadata.state().insert_error_after.lock().unwrap() =
+        Some(("topics".into(), 2));
+    let (status, _) = send_surface_router(
+        &harness.router,
+        Method::POST,
+        "/topic/snapshot/scheduler",
+        Some(json!({
+            "topicId": source.topic_id.to_string(),
+            "targetTopicName": "extra_snapshot_target",
+            "frequency": "daily",
+            "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    *harness.metadata.state().insert_error_after.lock().unwrap() = None;
+
+}
+
+#[tokio::test]
+async fn scripted_snapshot_adhoc_covers_runner_error_and_success_stages() {
+    let harness = setup_scripted_surface(None).await;
+    let mut source = topic(
+        "runner_source",
+        TopicType::Distinct,
+        vec![factor("key", FactorType::Text)],
+    );
+    let source = harness
+        .topics
+        .create(&mut source, &harness.context)
+        .await
+        .unwrap();
+    let table = harness
+        .topics
+        .schema_of(&source)
+        .await
+        .unwrap()
+        .table_ref(None);
+    let insert_time = NaiveDate::from_ymd_opt(2026, 1, 2)
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    for id in [1, 2] {
+        let mut row = Row::new();
+        row.insert("id_".into(), Value::Int(id));
+        row.insert("key".into(), Value::String(format!("k{id}")));
+        row.insert("tenant_id_".into(), Value::String("tenant-1".into()));
+        row.insert("insert_time_".into(), Value::DateTime(insert_time));
+        row.insert("update_time_".into(), Value::DateTime(insert_time));
+        harness.data.insert(&table, &row).await.unwrap();
+    }
+    let (status, created) = send_surface_router(
+        &harness.router,
+        Method::POST,
+        "/topic/snapshot/scheduler",
+        Some(json!({
+            "topicId": source.topic_id.to_string(),
+            "targetTopicName": "runner_target",
+            "frequency": "daily",
+            "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let scheduler_id = created["schedulerId"].as_str().unwrap().to_string();
+
+    let base = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+    let mut saw_error = false;
+    let mut saw_success = false;
+    for (iteration, (storage_is_data, fail_at)) in (0..80usize)
+        .map(|n| (false, n))
+        .chain((0..80usize).map(|n| (true, n)))
+        .enumerate()
+    {
+        let date = base + chrono::Duration::days(iteration as i64);
+        harness.metadata.set_fail_at_op(None);
+        harness.data.set_fail_at_op(None);
+        harness.pipelines.cache().clear();
+        harness.topics.invalidate(&source.topic_id);
+        harness.topics.invalidate(&TopicId::new(
+            created["targetTopicId"].as_str().unwrap(),
+        ));
+        let task_name = ng::kernel::topic_snapshot::as_snapshot_task_topic_name(&source);
+        if let Some(task_topic) = harness
+            .topics
+            .find_by_name(&task_name, &TenantId::new("tenant-1"))
+            .await
+            .unwrap()
+        {
+            harness.topics.invalidate(&task_topic.topic_id);
+        }
+        if storage_is_data {
+            harness.metadata.set_fail_at_op(None);
+            harness.data.set_fail_at_op(Some(fail_at));
+        } else {
+            harness.metadata.set_fail_at_op(Some(fail_at));
+            harness.data.set_fail_at_op(None);
+        }
+        let (status, _) = send_surface_router(
+            &harness.router,
+            Method::GET,
+            &format!(
+                "/topic/snapshot/scheduler/adhoc?scheduler_id={scheduler_id}&process_date={date}"
+            ),
+            None,
+        )
+        .await;
+        if status.is_success() {
+            saw_success = true;
+        } else {
+            saw_error = true;
+        }
+        assert!(status.is_success() || status.is_server_error(), "{status}");
+    }
+    harness.metadata.set_fail_at_op(None);
+    harness.data.set_fail_at_op(None);
+    assert!(saw_error && saw_success);
+}
+
+async fn update_topic_column(
+    storage: &dyn ng::storage::Storage,
+    topic: &Topic,
+    column: &str,
+    value: Value,
+) {
+    let table = TableRef::new("topics");
+    let criteria = Criteria::single(Condition::Expr(Expr::column_equals(
+        "topic_id",
+        Value::String(topic.topic_id.to_string()),
+    )));
+    let request = FindRequest::new(table.clone()).criteria(criteria.clone());
+    let row = storage.find_one(&request).await.unwrap().unwrap();
+    assert!(row.contains_key(column));
+    let mut values = Row::new();
+    values.insert(column.to_string(), value);
+    storage
+        .update(&UpdateRequest::new(table, criteria, values))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn snapshot_runner_schema_service_and_id_error_paths() {
+    // Source schema validation failure.
+    let harness = setup().await;
+    let (source, target, _task, pipeline) = prepare_snapshot_base(&harness).await;
+    let scheduler = create_snapshot_scheduler_for(
+        &harness,
+        &source,
+        &target,
+        &pipeline,
+        None,
+        TopicSnapshotFrequency::Daily,
+    )
+    .await;
+    update_topic_factors_row(&harness, &source, |factors| {
+        factors[0]["name"] = json!("");
+    })
+    .await;
+    harness.topics.invalidate(&source.topic_id);
+    let runner = snapshot_runner(&harness);
+    let date = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    assert!(runner.run_job(&scheduler.scheduler_id, date).await.is_err());
+
+    // Task schema validation failure.
+    let harness = setup().await;
+    let (source, target, task, pipeline) = prepare_snapshot_base(&harness).await;
+    let scheduler = create_snapshot_scheduler_for(
+        &harness,
+        &source,
+        &target,
+        &pipeline,
+        None,
+        TopicSnapshotFrequency::Daily,
+    )
+    .await;
+    update_topic_factors_row(&harness, &task, |factors| {
+        factors[0]["name"] = json!("");
+    })
+    .await;
+    harness.topics.invalidate(&task.topic_id);
+    let runner = snapshot_runner(&harness);
+    assert!(runner.run_job(&scheduler.scheduler_id, date).await.is_err());
+
+    // Source data service resolution failure.
+    let harness = setup().await;
+    let (source, target, _task, pipeline) = prepare_snapshot_base(&harness).await;
+    let scheduler = create_snapshot_scheduler_for(
+        &harness,
+        &source,
+        &target,
+        &pipeline,
+        None,
+        TopicSnapshotFrequency::Daily,
+    )
+    .await;
+    update_topic_column(
+        harness.metadata.as_ref(),
+        &source,
+        "data_source_id",
+        Value::String("missing-ds".into()),
+    )
+    .await;
+    harness.topics.invalidate(&source.topic_id);
+    let runner = snapshot_runner(&harness);
+    assert!(runner.run_job(&scheduler.scheduler_id, date).await.is_err());
+
+    // Task data service resolution failure in create_tasks.
+    let harness = setup().await;
+    let (source, target, task, pipeline) = prepare_snapshot_base(&harness).await;
+    let scheduler = create_snapshot_scheduler_for(
+        &harness,
+        &source,
+        &target,
+        &pipeline,
+        None,
+        TopicSnapshotFrequency::Daily,
+    )
+    .await;
+    update_topic_column(
+        harness.metadata.as_ref(),
+        &task,
+        "data_source_id",
+        Value::String("missing-ds".into()),
+    )
+    .await;
+    harness.topics.invalidate(&task.topic_id);
+    let runner = snapshot_runner(&harness);
+    assert!(runner.run_job(&scheduler.scheduler_id, date).await.is_err());
+
+    // Task data service resolution failure in run_tasks.
+    let harness = setup().await;
+    let (source, target, task, pipeline) = prepare_snapshot_base(&harness).await;
+    let scheduler = create_snapshot_scheduler_for(
+        &harness,
+        &source,
+        &target,
+        &pipeline,
+        None,
+        TopicSnapshotFrequency::Daily,
+    )
+    .await;
+    insert_source_row(&harness, &source, "a", 5).await;
+    let mut existing_lock = TopicSnapshotJobLock {
+        scheduler_id: scheduler.scheduler_id.clone(),
+        tenant_id: TenantId::new("tenant-1"),
+        frequency: scheduler.frequency,
+        process_date: Some(date),
+        ..TopicSnapshotJobLock::default()
+    };
+    harness
+        .locks
+        .create(&mut existing_lock, &harness.context)
+        .await
+        .unwrap();
+    update_topic_column(
+        harness.metadata.as_ref(),
+        &task,
+        "data_source_id",
+        Value::String("missing-ds".into()),
+    )
+    .await;
+    harness.topics.invalidate(&task.topic_id);
+    let runner = snapshot_runner(&harness);
+    assert!(runner.run_job(&scheduler.scheduler_id, date).await.is_err());
+
+    // Trace id generation failure in run_tasks.
+    let harness = setup().await;
+    let (source, target, _task, pipeline) = prepare_snapshot_base(&harness).await;
+    let scheduler = create_snapshot_scheduler_for(
+        &harness,
+        &source,
+        &target,
+        &pipeline,
+        None,
+        TopicSnapshotFrequency::Daily,
+    )
+    .await;
+    insert_source_row(&harness, &source, "a", 5).await;
+    let failing_context = harness
+        .context
+        .clone()
+        .with_ids(Arc::new(LimitedIds::new(2)));
+    let engine = Engine::new(harness.runtime.clone(), failing_context.clone());
+    let runner = TopicSnapshotRunner::new(
+        engine,
+        failing_context,
+        harness.topics.clone(),
+        harness.schedulers.clone(),
+        harness.locks.clone(),
+    );
+    assert!(runner.run_job(&scheduler.scheduler_id, date).await.is_err());
+
+    // Filter evaluation failure in find_task_rows.
+    let harness = setup().await;
+    let (source, target, _task, pipeline) = prepare_snapshot_base(&harness).await;
+    let filter = joint(vec![condition(
+        Parameter::variable("processStartYear.&count", None),
+        ParameterExpressionOperator::Equals,
+        Some(Parameter::constant("1")),
+    )]);
+    let scheduler = create_snapshot_scheduler_for(
+        &harness,
+        &source,
+        &target,
+        &pipeline,
+        Some(filter),
+        TopicSnapshotFrequency::Daily,
+    )
+    .await;
+    insert_source_row(&harness, &source, "a", 5).await;
+    let runner = snapshot_runner(&harness);
+    let result = runner.run_job(&scheduler.scheduler_id, date).await;
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[tokio::test]
+async fn scripted_snapshot_empty_source_and_constraint_error_paths() {
+    let harness = setup_scripted_surface(None).await;
+    let mut source = topic(
+        "empty_runner_source",
+        TopicType::Distinct,
+        vec![factor("key", FactorType::Text)],
+    );
+    let source = harness
+        .topics
+        .create(&mut source, &harness.context)
+        .await
+        .unwrap();
+    let (status, created) = send_surface_router(
+        &harness.router,
+        Method::POST,
+        "/topic/snapshot/scheduler",
+        Some(json!({
+            "topicId": source.topic_id.to_string(),
+            "targetTopicName": "empty_runner_target",
+            "frequency": "daily",
+            "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let scheduler_id = created["schedulerId"].as_str().unwrap().to_string();
+    let base = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+    let mut saw_error = false;
+    let mut saw_success = false;
+    for (iteration, fail_at) in (0..70usize).enumerate() {
+        let date = base + chrono::Duration::days(iteration as i64);
+        harness.metadata.set_fail_at_op(None);
+        harness.data.set_fail_at_op(None);
+        harness.pipelines.cache().clear();
+        harness.topics.invalidate(&source.topic_id);
+        let task_name = ng::kernel::topic_snapshot::as_snapshot_task_topic_name(&source);
+        if let Some(task_topic) = harness
+            .topics
+            .find_by_name(&task_name, &TenantId::new("tenant-1"))
+            .await
+            .unwrap()
+        {
+            harness.topics.invalidate(&task_topic.topic_id);
+        }
+        harness.metadata.set_fail_at_op(Some(fail_at));
+        let (status, _) = send_surface_router(
+            &harness.router,
+            Method::GET,
+            &format!(
+                "/topic/snapshot/scheduler/adhoc?scheduler_id={scheduler_id}&process_date={date}"
+            ),
+            None,
+        )
+        .await;
+        if status.is_success() {
+            saw_success = true;
+        } else {
+            saw_error = true;
+        }
+        assert!(status.is_success() || status.is_server_error(), "{status}");
+    }
+    harness.metadata.set_fail_at_op(None);
+
+    // Constraint retry re-find failure.
+    *harness.metadata.state().insert_error.lock().unwrap() = Some((
+        "topic_snapshot_job_locks".into(),
+        InsertErrorKind::Constraint,
+    ));
+    *harness.metadata.state().find_one_table_error_after.lock().unwrap() = Some((
+        "topic_snapshot_job_locks".into(),
+        "constraint-refind-boom".into(),
+        3,
+    ));
+    let (status, _) = send_surface_router(
+        &harness.router,
+        Method::GET,
+        &format!(
+            "/topic/snapshot/scheduler/adhoc?scheduler_id={scheduler_id}&process_date=2030-01-01"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    *harness.metadata.state().insert_error.lock().unwrap() = None;
+    *harness.metadata.state().find_one_table_error_after.lock().unwrap() = None;
+
+    // Scheduler service delete lookup failure and malformed page row.
+    let scheduler_service = TopicSnapshotSchedulerService::new(harness.metadata.clone());
+    *harness.metadata.state().find_one_table_error.lock().unwrap() = Some((
+        "topic_snapshot_schedulers".into(),
+        "direct-delete-boom".into(),
+    ));
+    assert!(scheduler_service
+        .delete(
+            &ng::model::TopicSnapshotSchedulerId::new(&scheduler_id),
+            &harness.context
+        )
+        .await
+        .is_err());
+    *harness.metadata.state().find_one_table_error.lock().unwrap() = None;
+    let mut malformed = serialize_scheduler(&ng::model::TopicSnapshotScheduler::default());
+    malformed.insert("frequency".into(), Value::String("bad".into()));
+    harness
+        .metadata
+        .insert(&TableRef::new("topic_snapshot_schedulers"), &malformed)
+        .await
+        .unwrap();
+    assert!(scheduler_service
+        .find_page_by_topic_and_frequency(&ng::model::TopicSnapshotSchedulerCriteria {
+            topic_id: None,
+            frequency: None,
+            tenant_id: None,
+            page_number: 1,
+            page_size: 10,
+        })
+        .await
+        .is_err());
+    assert!(saw_error && saw_success);
 }

@@ -1174,3 +1174,380 @@ async fn nested_topic_path_and_equality_coercion_matrix_match_python() {
     );
     let _ = (&mut Row::new(), NaiveTime::from_hms_opt(0, 0, 0));
 }
+
+#[tokio::test]
+async fn condition_error_paths_cover_compile_and_evaluate_failures() {
+    let lookup = no_lookup();
+    let ctx = context();
+    let mut values_row = Row::new();
+    values_row.insert("1".to_string(), Value::Int(5));
+    values_row.insert("flag".to_string(), Value::Bool(true));
+    values_row.insert("flag_false".to_string(), Value::Bool(false));
+    let variables = PipelineVariables::new(None, Some(values_row));
+
+    let invalid_param = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: None,
+        parameters: Vec::new(),
+    };
+
+    assert!(compile_memory_condition(
+        &condition_of(
+            constant("1"),
+            ParameterExpressionOperator::Equals,
+            Some(invalid_param.clone())
+        ),
+        &lookup
+    )
+    .is_err());
+
+    let failing_child = condition_of(
+        variable("1.&count"),
+        ParameterExpressionOperator::Equals,
+        Some(constant("x")),
+    );
+    let joint = ParameterCondition::Joint(ParameterJoint {
+        joint_type: ParameterJointType::Or,
+        filters: vec![failing_child],
+    });
+    let compiled = compile_memory_condition(&joint, &lookup).unwrap();
+    assert!(compiled.evaluate(&variables, &ctx).await.is_err());
+
+    let compiled = compile_memory_condition(
+        &condition_of(
+            constant("x"),
+            ParameterExpressionOperator::Equals,
+            Some(variable("1.&count")),
+        ),
+        &lookup,
+    )
+    .unwrap();
+    assert!(compiled.evaluate(&variables, &ctx).await.is_err());
+
+    let compiled = compile_memory_condition(
+        &condition_of(
+            constant("x"),
+            ParameterExpressionOperator::NotIn,
+            Some(variable("1")),
+        ),
+        &lookup,
+    )
+    .unwrap();
+    assert!(compiled.evaluate(&variables, &ctx).await.is_err());
+
+    let compiled = compile_memory_condition(
+        &condition_of(
+            variable("flag"),
+            ParameterExpressionOperator::Equals,
+            Some(variable("flag")),
+        ),
+        &lookup,
+    )
+    .unwrap();
+    assert!(compiled.evaluate(&variables, &ctx).await.unwrap());
+    let compiled = compile_memory_condition(
+        &condition_of(
+            variable("flag"),
+            ParameterExpressionOperator::Less,
+            Some(variable("flag")),
+        ),
+        &lookup,
+    )
+    .unwrap();
+    assert!(!compiled.evaluate(&variables, &ctx).await.unwrap());
+    let compiled = compile_memory_condition(
+        &condition_of(
+            variable("flag_false"),
+            ParameterExpressionOperator::Less,
+            Some(variable("flag_false")),
+        ),
+        &lookup,
+    )
+    .unwrap();
+    assert!(!compiled.evaluate(&variables, &ctx).await.unwrap());
+
+    let topic = Topic {
+        topic_id: "orders".into(),
+        name: "orders".to_string(),
+        topic_type: TopicType::Distinct,
+        kind: TopicKind::Business,
+        factors: vec![
+            Factor::new("f1", "created_date", FactorType::Datetime),
+            Factor::new("f2", "name", FactorType::Text),
+            Factor::new("f3", "amount", FactorType::Number),
+            Factor::new("f4", "address.city", FactorType::Text),
+        ],
+        ..Topic::default()
+    };
+    let schema = TopicSchema::new(topic).unwrap();
+    let compile_storage = |condition: &ParameterCondition| {
+        ng::data::storage_bridge::compile_storage_condition(condition, &schema, &lookup)
+    };
+
+    assert!(compile_storage(&condition_of(
+        constant("1"),
+        ParameterExpressionOperator::Equals,
+        Some(invalid_param.clone())
+    ))
+    .is_err());
+
+    let bad_route_operand = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::CaseThen),
+        parameters: vec![invalid_param.clone()],
+    };
+    assert!(compile_storage(&condition_of(
+        constant("1"),
+        ParameterExpressionOperator::Equals,
+        Some(bad_route_operand)
+    ))
+    .is_err());
+
+    let bad_route_joint = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::CaseThen),
+        parameters: vec![Parameter::Variable {
+            conditional: true,
+            on: Some(ParameterJoint {
+                joint_type: ParameterJointType::And,
+                filters: vec![condition_of(
+                    Parameter::topic_factor("orders", "f4"),
+                    ParameterExpressionOperator::Equals,
+                    Some(constant("x")),
+                )],
+            }),
+            variable_name: Some("v".to_string()),
+            factor_name: None,
+        }],
+    };
+    assert!(compile_storage(&condition_of(
+        constant("1"),
+        ParameterExpressionOperator::Equals,
+        Some(bad_route_joint)
+    ))
+    .is_err());
+
+    let bad_computed_arg = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::Add),
+        parameters: vec![invalid_param.clone()],
+    };
+    assert!(compile_storage(&condition_of(
+        constant("1"),
+        ParameterExpressionOperator::Equals,
+        Some(bad_computed_arg)
+    ))
+    .is_err());
+
+    assert!(compile_storage(&condition_of(
+        constant("{&missing.&length}"),
+        ParameterExpressionOperator::Equals,
+        Some(constant("1"))
+    ))
+    .is_err());
+
+    for operator in [
+        ParameterExpressionOperator::Equals,
+        ParameterExpressionOperator::NotEquals,
+        ParameterExpressionOperator::Less,
+        ParameterExpressionOperator::LessEquals,
+        ParameterExpressionOperator::More,
+        ParameterExpressionOperator::MoreEquals,
+        ParameterExpressionOperator::In,
+        ParameterExpressionOperator::NotIn,
+    ] {
+        let compiled = compile_storage(&condition_of(
+            constant("1"),
+            operator,
+            Some(variable("1.&count")),
+        ))
+        .unwrap();
+        assert!(compiled.to_condition(&variables, &ctx).await.is_err());
+    }
+    let compiled = compile_storage(&condition_of(
+        variable("1.&count"),
+        ParameterExpressionOperator::Equals,
+        Some(constant("1")),
+    ))
+    .unwrap();
+    assert!(compiled.to_condition(&variables, &ctx).await.is_err());
+
+    let computed_failing_arg = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::Add),
+        parameters: vec![variable("1.&count")],
+    };
+    let compiled = compile_storage(&condition_of(
+        computed_failing_arg,
+        ParameterExpressionOperator::Equals,
+        Some(constant("1")),
+    ))
+    .unwrap();
+    assert!(compiled.to_condition(&variables, &ctx).await.is_err());
+
+    let route_condition_fails = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::CaseThen),
+        parameters: vec![Parameter::Variable {
+            conditional: true,
+            on: Some(ParameterJoint {
+                joint_type: ParameterJointType::And,
+                filters: vec![condition_of(
+                    variable("1.&count"),
+                    ParameterExpressionOperator::Equals,
+                    Some(constant("1")),
+                )],
+            }),
+            variable_name: Some("v".to_string()),
+            factor_name: None,
+        }],
+    };
+    let compiled = compile_storage(&condition_of(
+        route_condition_fails,
+        ParameterExpressionOperator::Equals,
+        Some(constant("1")),
+    ))
+    .unwrap();
+    assert!(compiled.to_condition(&variables, &ctx).await.is_err());
+
+    let route_operand_fails = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::CaseThen),
+        parameters: vec![Parameter::Variable {
+            conditional: true,
+            on: Some(ParameterJoint {
+                joint_type: ParameterJointType::And,
+                filters: vec![condition_of(
+                    constant("1"),
+                    ParameterExpressionOperator::Equals,
+                    Some(constant("1")),
+                )],
+            }),
+            variable_name: Some("1.&count".to_string()),
+            factor_name: None,
+        }],
+    };
+    let compiled = compile_storage(&condition_of(
+        route_operand_fails,
+        ParameterExpressionOperator::Equals,
+        Some(constant("1")),
+    ))
+    .unwrap();
+    assert!(compiled.to_condition(&variables, &ctx).await.is_err());
+
+    let otherwise_fails = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::CaseThen),
+        parameters: vec![variable("1.&count")],
+    };
+    let compiled = compile_storage(&condition_of(
+        otherwise_fails,
+        ParameterExpressionOperator::Equals,
+        Some(constant("1")),
+    ))
+    .unwrap();
+    assert!(compiled.to_condition(&variables, &ctx).await.is_err());
+}
+
+#[tokio::test]
+async fn parameter_error_paths_cover_compile_and_evaluate_failures() {
+    let lookup = no_lookup();
+    let mut row = Row::new();
+    row.insert("x".to_string(), Value::Int(5));
+    row.insert("1".to_string(), Value::Int(5));
+    let variables = PipelineVariables::new(None, Some(row));
+
+    let invalid_param = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: None,
+        parameters: Vec::new(),
+    };
+    assert!(compile_parameter(
+        &Parameter::Computed {
+            conditional: false,
+            on: None,
+            compute_type: Some(ParameterComputeType::Add),
+            parameters: vec![invalid_param.clone()],
+        },
+        &lookup
+    )
+    .is_err());
+
+    assert!(eval_param(constant("pre-{x.&count}-post"), &variables)
+        .await
+        .is_err());
+
+    let condition = ParameterCondition::Expression(ParameterExpression {
+        left: Some(variable("1.&count")),
+        operator: Some(ParameterExpressionOperator::Equals),
+        right: Some(constant("1")),
+    });
+    let case_condition_error = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::CaseThen),
+        parameters: vec![Parameter::Constant {
+            conditional: true,
+            on: Some(ParameterJoint {
+                joint_type: ParameterJointType::And,
+                filters: vec![condition],
+            }),
+            value: Some("x".to_string()),
+        }],
+    };
+    assert!(eval_param(case_condition_error, &variables).await.is_err());
+
+    let case_value_error = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::CaseThen),
+        parameters: vec![Parameter::Constant {
+            conditional: true,
+            on: Some(ParameterJoint {
+                joint_type: ParameterJointType::And,
+                filters: vec![condition_of(
+                    constant("1"),
+                    ParameterExpressionOperator::Equals,
+                    Some(constant("1")),
+                )],
+            }),
+            value: Some("x".to_string()),
+        }],
+    };
+    assert!(eval_param(case_value_error, &variables).await.is_ok());
+
+    let values_error = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::Add),
+        parameters: vec![constant("1"), variable("x.&count")],
+    };
+    assert!(eval_param(values_error, &variables).await.is_err());
+
+    for template in [
+        "{&yearDiff(x.&count, 2024-01-01)}",
+        "{&yearDiff(2024-01-01, x.&count)}",
+        "{&moveDate(x.&count, D+1)}",
+        "{&fmtDate(x.&count, yyyy)}",
+        "{&combineDateTime(x.&count, 10:00:00)}",
+    ] {
+        assert!(eval_param(constant(template), &variables).await.is_err());
+    }
+
+    let numeric_error = Parameter::Computed {
+        conditional: false,
+        on: None,
+        compute_type: Some(ParameterComputeType::Add),
+        parameters: vec![constant("1"), constant("a")],
+    };
+    assert!(eval_param(numeric_error, &variables).await.is_err());
+}

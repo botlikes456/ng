@@ -1491,3 +1491,8 @@ fn tables_without_primary_key_allow_duplicate_rows() {
         2
     );
 }
+
+#[test]
+fn constraint_kind_returns_none_for_other_errors() {
+    assert_eq!(constraint_kind(&StorageError::invalid_criteria("x")), None);
+}
