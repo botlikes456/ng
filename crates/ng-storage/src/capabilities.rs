@@ -14,6 +14,9 @@ pub enum BackendKind {
     Oracle,
     MsSql,
     MongoDb,
+    S3,
+    Oss,
+    Adls,
     FileSystem,
     Custom(String),
 }
@@ -27,6 +30,9 @@ impl Display for BackendKind {
             Self::Oracle => f.write_str("oracle"),
             Self::MsSql => f.write_str("mssql"),
             Self::MongoDb => f.write_str("mongodb"),
+            Self::S3 => f.write_str("s3"),
+            Self::Oss => f.write_str("oss"),
+            Self::Adls => f.write_str("adls"),
             Self::FileSystem => f.write_str("filesystem"),
             Self::Custom(name) => f.write_str(name),
         }
@@ -150,6 +156,9 @@ mod tests {
             (BackendKind::Oracle, "oracle"),
             (BackendKind::MsSql, "mssql"),
             (BackendKind::MongoDb, "mongodb"),
+            (BackendKind::S3, "s3"),
+            (BackendKind::Oss, "oss"),
+            (BackendKind::Adls, "adls"),
             (BackendKind::FileSystem, "filesystem"),
             (BackendKind::Custom("custom-db".to_string()), "custom-db"),
         ];

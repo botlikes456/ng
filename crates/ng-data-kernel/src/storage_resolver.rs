@@ -50,6 +50,9 @@ pub fn backend_kind(data_source_type: DataSourceType) -> Result<BackendKind, Dat
         DataSourceType::Oracle => Ok(BackendKind::Oracle),
         DataSourceType::Mssql => Ok(BackendKind::MsSql),
         DataSourceType::Mongodb => Ok(BackendKind::MongoDb),
+        DataSourceType::S3 => Ok(BackendKind::S3),
+        DataSourceType::Oss => Ok(BackendKind::Oss),
+        DataSourceType::Adls => Ok(BackendKind::Adls),
         other => Err(DataError::invalid_topic(format!(
             "data source type[{}] is not supported",
             other.as_str()
@@ -192,11 +195,11 @@ mod tests {
             backend_kind(DataSourceType::Mongodb),
             Ok(BackendKind::MongoDb)
         );
+        assert_eq!(backend_kind(DataSourceType::S3), Ok(BackendKind::S3));
+        assert_eq!(backend_kind(DataSourceType::Oss), Ok(BackendKind::Oss));
+        assert_eq!(backend_kind(DataSourceType::Adls), Ok(BackendKind::Adls));
         for unsupported in [
-            DataSourceType::Oss,
             DataSourceType::Dynamodb,
-            DataSourceType::S3,
-            DataSourceType::Adls,
             DataSourceType::Dsql,
             DataSourceType::Unknown,
         ] {
@@ -215,11 +218,11 @@ mod tests {
         assert!(error.to_string().contains("has no type"));
         let data_source = DataSource {
             data_source_id: DataSourceId::new("ds-1"),
-            data_source_type: Some(DataSourceType::Oss),
+            data_source_type: Some(DataSourceType::Dynamodb),
             ..DataSource::default()
         };
         let error = storage_config_from_data_source(&data_source).unwrap_err();
-        assert!(error.to_string().contains("data source type[oss] is not supported"));
+        assert!(error.to_string().contains("data source type[dynamodb] is not supported"));
     }
 
     #[test]

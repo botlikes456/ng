@@ -246,7 +246,7 @@ impl TopicSnapshotSchedulerService {
     pub fn new(storage: Arc<dyn Storage>) -> Self {
         Self {
             storage,
-            table: TableRef::new("topic_snapshot_schedulers"),
+            table: TableRef::new("snapshot_schedulers"),
         }
     }
 
@@ -501,7 +501,7 @@ impl TopicSnapshotJobLockService {
     pub fn new(storage: Arc<dyn Storage>) -> Self {
         Self {
             storage,
-            table: TableRef::new("topic_snapshot_job_locks"),
+            table: TableRef::new("snapshot_job_locks"),
         }
     }
 

@@ -810,3 +810,32 @@ async fn sql_storage_propagates_render_connection_and_validation_errors() {
         backend_error("delete execute failed")
     );
 }
+
+#[tokio::test]
+async fn mssql_storage_chunks_batch_inserts_to_parameter_limit() {
+    let (executor, state) = FakeExecutor::new();
+    let dialect: Arc<dyn SqlDialect> = Arc::new(super::mssql::MsSqlDialect::new());
+    let storage = SqlStorage::new(dialect, executor);
+    let mut rows = Vec::new();
+    for id in 0..667i64 {
+        let mut row = Row::new();
+        row.insert("a".to_string(), Value::Int(id));
+        row.insert("b".to_string(), Value::Int(id));
+        row.insert("c".to_string(), Value::Int(id));
+        rows.push(row);
+    }
+    {
+        let mut guard = state.lock().unwrap();
+        guard.execute_results.push_back(Ok(666));
+        guard.execute_results.push_back(Ok(1));
+    }
+    let inserted = storage
+        .insert_many(&TableRef::new("items"), &rows)
+        .await
+        .unwrap();
+    assert_eq!(inserted, 667);
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.statements.len(), 2);
+    assert_eq!(guard.statements[0].params.len(), 666 * 3);
+    assert_eq!(guard.statements[1].params.len(), 3);
+}

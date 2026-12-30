@@ -1,0 +1,19 @@
+[package]
+name = "ng-migration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embedded SQL migration runner for ng and Python watchmen databases"
+
+[dependencies]
+async-trait = { workspace = true }
+ng-backend = { path = "../ng-backend", features = ["backend-postgres", "backend-mysql", "backend-mssql"] }
+ng-model = { path = "../ng-model" }
+ng-storage = { path = "../ng-storage" }
+parking_lot = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
+
+[build-dependencies]
+sha2 = { workspace = true }

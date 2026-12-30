@@ -1,0 +1,1 @@
+ALTER TABLE tenants ADD enable_ai smallint;

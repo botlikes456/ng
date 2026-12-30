@@ -452,8 +452,8 @@ New modules under `crates/ng-data-kernel/src/cache/`:
 - Env override parsing is pure/testable; malformed values never silently fall back.
 - Caches are bounded by upstream maxsizes; `maxsize == 0` disables eviction, so startup
   validation should avoid accidental 0 unless intentionally unbounded.
-- Lock poisoning in cache access panics with a descriptive message (consistent with
-  existing crate style).
+- Cache synchronization uses `parking_lot` mutexes/rwlocks, so lock access never panics
+  on poisoning (consistent with the project panic-free production code rule).
 - TTL uses an injectable clock; production default is monotonic time to avoid wall-clock
   jumps.
 - MDC async scope: spawned tokio tasks do not inherit MDC unless wrapped; documented as

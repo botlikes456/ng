@@ -172,8 +172,18 @@ async fn run_insert_many(
     if rows.is_empty() {
         return Ok(0);
     }
-    let statement = dialect.render_insert(table, rows)?;
-    connection.execute(statement).await
+    let columns = rows.first().map(|row| row.len()).unwrap_or(0);
+    let chunk_size = dialect.insert_chunk_size(columns).max(1);
+    if chunk_size >= rows.len() {
+        let statement = dialect.render_insert(table, rows)?;
+        return connection.execute(statement).await;
+    }
+    let mut affected = 0;
+    for chunk in rows.chunks(chunk_size) {
+        let statement = dialect.render_insert(table, chunk)?;
+        affected += connection.execute(statement).await?;
+    }
+    Ok(affected)
 }
 
 async fn run_update(

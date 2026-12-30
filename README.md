@@ -14,14 +14,16 @@ crates so existing `ng::model`, `ng::storage`, `ng::backend`, `ng::data`, `ng::k
 |---|---|
 | [`ng-model`](./crates/ng-model) | Domain models, values, rows, IDs, triggers, monitor logs, and pagination |
 | [`ng-storage`](./crates/ng-storage) | Neutral `Storage` traits, criteria/sort/request/schema AST |
-| [`ng-backend`](./crates/ng-backend) | SQL renderers and drivers, plus the in-memory backend |
+| [`ng-backend`](./crates/ng-backend) | SQL renderers and drivers (PostgreSQL, MySQL, SQL Server), MongoDB, S3/OSS/ADLS object storage, raw SQL execution, and the in-memory backend |
 | [`ng-data-kernel`](./crates/ng-data-kernel) | Topic schema, shapers, table specs, metadata services, encryption, Snowflake IDs, storage bridge, and config |
 | [`ng-kernel`](./crates/ng-kernel) | Compilation, runtime, actions, monitor log sinks, dispatch scheduling, external writers, and surfaces |
+| [`ng-utilities`](./crates/ng-utilities) | Shared array, datetime, JSON, numeric, string, value-expression and logging helpers |
+| [`ng-migration`](./crates/ng-migration) | Embedded PostgreSQL/MySQL/SQL Server metadata and data scripts, migration ledger/splitter/runner, and the `ng-migrate` binary |
 
 ## Requirements
 
 - Rust with edition 2024 support
-- PostgreSQL or MySQL only when using the corresponding SQL backend feature
+- Optional backends are compiled only when their Cargo feature is enabled: PostgreSQL, MySQL or SQL Server (`backend-postgres`, `backend-mysql`, `backend-mssql`), MongoDB (`backend-mongodb`), or S3/OSS/ADLS (`backend-s3`, `backend-oss`, `backend-adls`)
 
 ## Development
 
@@ -42,20 +44,28 @@ ng-storage        -> ng-model
 ng-backend        -> ng-model, ng-storage
 ng-data-kernel    -> ng-model, ng-storage
 ng-kernel         -> ng-model, ng-storage, ng-data-kernel
-ng (root facade)  -> ng-model, ng-storage, ng-backend, ng-data-kernel, ng-kernel
+ng-migration      -> ng-model, ng-storage, ng-backend
+ng (root facade)  -> ng-model, ng-storage, ng-backend, ng-data-kernel, ng-kernel, ng-utilities
 ```
 
 - `ng-model`: domain models, values, rows, IDs, triggers, monitor logs, pagination, and the
   shared storage error/capability types.
 - `ng-storage`: neutral `Storage` traits, criteria/sort/request/schema AST, re-exporting
   pagination and error/capability types from `ng-model`.
-- `ng-backend`: SQL renderers and drivers, plus the in-memory backend. SQL drivers are
-  direct: `tokio-postgres` with `deadpool-postgres`, and `mysql_async`. There is no ORM or
-  query builder; `sql::dialect::SqlDialect` owns all dialect-specific SQL generation.
+- `ng-backend`: SQL renderers and drivers, plus the in-memory, MongoDB and object-storage
+  backends. SQL drivers are direct: `tokio-postgres` with `deadpool-postgres`,
+  `mysql_async`, and `tiberius`. There is no ORM or query builder;
+  `sql::dialect::SqlDialect` owns all dialect-specific SQL generation. MongoDB uses a pure
+  BSON/aggregation compiler plus the official `mongodb` driver; S3/OSS/ADLS use a shared
+  object-store abstraction over `reqwest` with request signing.
 - `ng-data-kernel`: topic schema, shapers, table specs, metadata services, encryption,
   Snowflake IDs, storage bridge, and application config.
 - `ng-kernel`: compilation, runtime, actions, monitor log sinks, dispatch scheduling,
   external writers, and surfaces.
+- `ng-migration`: embedded upstream PostgreSQL/MySQL/SQL Server metadata and data scripts
+  with a checksum ledger, dialect-aware splitter, advisory locking, and Python→Rust
+  database adoption. Run `ng-migrate <migrate|status|verify|adopt|dry-run> --dialect
+  <postgresql|mysql|mssql> --url <url>`.
 
 ## Features
 
@@ -65,6 +75,11 @@ Root `ng` features forward to `ng-backend`:
 default = ["backend-postgres", "backend-mysql"]
 backend-postgres = ["ng-backend/backend-postgres"]
 backend-mysql = ["ng-backend/backend-mysql"]
+backend-mssql = ["ng-backend/backend-mssql"]
+backend-mongodb = ["ng-backend/backend-mongodb"]
+backend-s3 = ["ng-backend/backend-s3"]
+backend-oss = ["ng-backend/backend-oss"]
+backend-adls = ["ng-backend/backend-adls"]
 test-support = []
 ```
 
@@ -85,7 +100,14 @@ Optional database integration tests run when the following environment variables
 ```bash
 NG_TEST_POSTGRES_URL=postgres://user:password@localhost/db cargo test --test sql_integration
 NG_TEST_MYSQL_URL=mysql://user:password@localhost/db cargo test --test sql_integration
+NG_TEST_MSSQL_URL=mssql://user:password@localhost:1433/db cargo test --test sql_integration
+NG_TEST_MONGODB_URL=mongodb://localhost:27017/db cargo test --test backend_live --features backend-mongodb
+NG_TEST_POSTGRES_URL=postgres://user:password@localhost/db cargo test -p ng-migration --test postgres_live
 ```
+
+Live cloud object-storage tests run only when the matching
+`NG_TEST_S3_*`/`NG_TEST_OSS_*`/`NG_TEST_ADLS_*` environment variables are provided; see
+`tests/backend_live.rs` and `design-docs/suspend-tasks.md`.
 
 ## Design Notes
 

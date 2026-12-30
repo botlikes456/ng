@@ -21,5 +21,9 @@ Each document records:
   workspace structure, core crate boundaries, cycle-breaking, and compatibility facade.
 - [Shared Infrastructure](./shared-infrastructure.md) — Phase 1 `ng-utilities` crate,
   generic FIFO cache manager and cache service, and settings/bootstrap helpers.
+- [Storage Backends and Migrations](./storage-backends.md) — Phase 2 MSSQL SQL
+  dialect, MongoDB and S3/OSS/ADLS backends, capability parity, Python→Rust metadata
+  migrations and the `ng-migration` runner (Oracle deferred). Implementation plan:
+  [Phase 2 plan](./plans/phase-2-storage-backends.md).
 - [Suspended Tasks](./suspend-tasks.md) — Tasks intentionally deferred due to unavailable
   environment or out-of-scope decisions (currently live Kafka/RabbitMQ broker test paths).

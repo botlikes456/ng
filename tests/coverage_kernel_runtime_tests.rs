@@ -2634,7 +2634,7 @@ async fn snapshot_scheduler_runtime_jobs_and_scan_error() {
     assert!(runtime.register_scheduler(&blank_id).await.is_err());
 
     // Enabled scheduler with a blank topic id is skipped during scan.
-    let table = TableRef::new("topic_snapshot_schedulers");
+    let table = TableRef::new("snapshot_schedulers");
     let blank_topic_row = serialize_scheduler(&blank_topic).unwrap();
     harness
         .metadata
@@ -3351,9 +3351,9 @@ async fn snapshot_runner_try_to_lock_errors_adhoc_and_run_scheduler() {
 
     let scripted = Arc::new(ScriptedStorage::new(harness.metadata.clone()));
     *scripted.state().find_one_none_table.lock().unwrap() =
-        Some("topic_snapshot_job_locks".into());
+        Some("snapshot_job_locks".into());
     *scripted.state().insert_error.lock().unwrap() = Some((
-        "topic_snapshot_job_locks".into(),
+        "snapshot_job_locks".into(),
         InsertErrorKind::Constraint,
     ));
     let locks = Arc::new(TopicSnapshotJobLockService::new(scripted.clone()));
@@ -3380,7 +3380,7 @@ async fn snapshot_runner_try_to_lock_errors_adhoc_and_run_scheduler() {
     );
 
     *scripted.state().insert_error.lock().unwrap() = Some((
-        "topic_snapshot_job_locks".into(),
+        "snapshot_job_locks".into(),
         InsertErrorKind::Backend,
     ));
     let error = runner
@@ -3651,7 +3651,7 @@ async fn snapshot_scheduler_service_storage_error_paths() {
 
     // Insert failure while creating a scheduler.
     *scripted.state().insert_error.lock().unwrap() = Some((
-        "topic_snapshot_schedulers".into(),
+        "snapshot_schedulers".into(),
         InsertErrorKind::Backend,
     ));
     let mut failing_create = TopicSnapshotScheduler {
@@ -3670,7 +3670,7 @@ async fn snapshot_scheduler_service_storage_error_paths() {
     let locks = TopicSnapshotJobLockService::new(scripted.clone());
     let process_date = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
     *scripted.state().insert_error.lock().unwrap() = Some((
-        "topic_snapshot_job_locks".into(),
+        "snapshot_job_locks".into(),
         InsertErrorKind::Backend,
     ));
     let mut failing_lock = TopicSnapshotJobLock {
@@ -3698,7 +3698,7 @@ async fn snapshot_scheduler_service_storage_error_paths() {
     *scripted.state().update_error_message.lock().unwrap() = None;
 
     *scripted.state().find_one_table_error.lock().unwrap() = Some((
-        "topic_snapshot_job_locks".into(),
+        "snapshot_job_locks".into(),
         "lock-lookup-boom".into(),
     ));
     let error = locks.find_by_id(&created_lock.lock_id).await.unwrap_err();
@@ -6154,7 +6154,7 @@ async fn scripted_surface_snapshot_and_rerun_error_paths() {
     *harness.metadata.state().insert_error.lock().unwrap() = None;
 
     *harness.metadata.state().insert_error.lock().unwrap() = Some((
-        "topic_snapshot_schedulers".into(),
+        "snapshot_schedulers".into(),
         InsertErrorKind::Backend,
     ));
     let (status, _) = send_surface_router(
@@ -6242,7 +6242,7 @@ async fn scripted_surface_snapshot_and_rerun_error_paths() {
     *harness.metadata.state().page_error_message.lock().unwrap() = None;
 
     *harness.metadata.state().find_one_table_error.lock().unwrap() = Some((
-        "topic_snapshot_schedulers".into(),
+        "snapshot_schedulers".into(),
         "snapshot-delete-lookup-boom".into(),
     ));
     let (status, _) = send_surface_router(
@@ -7434,11 +7434,11 @@ async fn scripted_snapshot_empty_source_and_constraint_error_paths() {
 
     // Constraint retry re-find failure.
     *harness.metadata.state().insert_error.lock().unwrap() = Some((
-        "topic_snapshot_job_locks".into(),
+        "snapshot_job_locks".into(),
         InsertErrorKind::Constraint,
     ));
     *harness.metadata.state().find_one_table_error_after.lock().unwrap() = Some((
-        "topic_snapshot_job_locks".into(),
+        "snapshot_job_locks".into(),
         "constraint-refind-boom".into(),
         3,
     ));
@@ -7458,7 +7458,7 @@ async fn scripted_snapshot_empty_source_and_constraint_error_paths() {
     // Scheduler service delete lookup failure and malformed page row.
     let scheduler_service = TopicSnapshotSchedulerService::new(harness.metadata.clone());
     *harness.metadata.state().find_one_table_error.lock().unwrap() = Some((
-        "topic_snapshot_schedulers".into(),
+        "snapshot_schedulers".into(),
         "direct-delete-boom".into(),
     ));
     assert!(scheduler_service
@@ -7473,7 +7473,7 @@ async fn scripted_snapshot_empty_source_and_constraint_error_paths() {
     malformed.insert("frequency".into(), Value::String("bad".into()));
     harness
         .metadata
-        .insert(&TableRef::new("topic_snapshot_schedulers"), &malformed)
+        .insert(&TableRef::new("snapshot_schedulers"), &malformed)
         .await
         .unwrap();
     assert!(scheduler_service

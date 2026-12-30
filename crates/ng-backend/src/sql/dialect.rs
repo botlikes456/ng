@@ -28,6 +28,36 @@ pub(crate) trait SqlDialect: Send + Sync {
 
     fn translate_date_format(&self, format: &str) -> String;
 
+    /// Renders a table reference for use in FROM/INTO/UPDATE/DELETE clauses, optionally
+    /// applying dialect-specific lock syntax (for example SQL Server table hints).
+    fn render_from_table(
+        &self,
+        table: &TableRef,
+        _lock: Option<RowLock>,
+    ) -> Result<String, StorageError> {
+        match &table.namespace {
+            Some(namespace) if !namespace.trim().is_empty() => Ok(format!(
+                "{}.{}",
+                self.quote_identifier(namespace),
+                self.quote_identifier(&table.name)
+            )),
+            _ => Ok(self.quote_identifier(&table.name)),
+        }
+    }
+
+    /// Optional ORDER BY expression injected when pagination is requested without an
+    /// explicit sort (SQL Server requires ORDER BY for OFFSET/FETCH).
+    fn order_by_fallback(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Maximum number of rows rendered per INSERT statement for batch inserts.
+    /// Dialects with row or parameter limits override this; `usize::MAX` means one
+    /// multi-row statement for the whole batch.
+    fn insert_chunk_size(&self, _columns: usize) -> usize {
+        usize::MAX
+    }
+
     fn render_schema(&self, change: &SchemaChange) -> Result<Vec<SqlStatement>, StorageError>;
 
     fn render_describe_table(&self, table: &TableRef) -> Result<SqlStatement, StorageError>;

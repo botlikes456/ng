@@ -187,6 +187,21 @@ async fn mysql_storage_smoke_when_url_provided() {
     smoke_test(storage, "ng_it_mysql").await;
 }
 
+#[cfg(feature = "backend-mssql")]
+#[tokio::test]
+async fn mssql_storage_smoke_when_url_provided() {
+    let Ok(url) = std::env::var("NG_TEST_MSSQL_URL") else {
+        return;
+    };
+    let mut config = StorageConfig::new(ng::storage::BackendKind::MsSql);
+    config.params.insert("url".to_string(), url);
+    let storage = ng::backend::MsSqlStorageFactory
+        .create(&config)
+        .await
+        .unwrap();
+    smoke_test(storage, "ng_it_mssql").await;
+}
+
 const MONITOR_LOG_TOPIC_NAME: &str = "raw_pipeline_monitor_log";
 const MONITOR_LOG_TABLE: &str = "topic_raw_pipeline_monitor_log";
 const MONITOR_SOURCE_TOPIC_NAME: &str = "ng_monitor_source";
@@ -207,8 +222,8 @@ async fn monitor_log_evidence(storage: Arc<dyn Storage>) {
         "data_sources",
         "pipelines",
         "topics",
-        "topic_snapshot_schedulers",
-        "topic_snapshot_job_locks",
+        "snapshot_schedulers",
+        "snapshot_job_locks",
     ];
     for table in tables {
         drop_table_if_exists(&storage, table).await;
@@ -221,7 +236,9 @@ async fn monitor_log_evidence(storage: Arc<dyn Storage>) {
     }
     let resolver = Arc::new(StaticStorageResolver::new());
     resolver.insert("ds1", storage.clone(), None);
-    let context = DataContext::new(Principal::new("tenant-1"))
+    let context = DataContext::new(
+        Principal::new("tenant-1").with_user("u-1", "integration-user"),
+    )
         .with_ids(Arc::new(SequenceIdGenerator::new(1000)))
         .with_clock(Arc::new(FixedClock::new(
             NaiveDate::from_ymd_opt(2026, 1, 2)

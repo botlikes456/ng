@@ -36,10 +36,14 @@ pub(crate) fn render_exists<D: SqlDialect + ?Sized>(
 ) -> Result<SqlStatement, StorageError> {
     let mut renderer = SqlRenderer::new(dialect);
     let hint = renderer.hint_prefix(hints)?;
-    let table_name = renderer.table_name(table);
+    let table_name = renderer.table_name(table)?;
     let where_clause = renderer.where_clause(criteria)?;
     let pagination = dialect.pagination_clause(Some(1), None);
-    let sql = format!("SELECT {hint}1 FROM {table_name}{where_clause} {pagination}");
+    let order_by = dialect
+        .order_by_fallback()
+        .map(|value| format!(" {value}"))
+        .unwrap_or_default();
+    let sql = format!("SELECT {hint}1 FROM {table_name}{where_clause}{order_by} {pagination}");
     Ok(SqlStatement::new(
         sql.trim_end().to_string(),
         renderer.params,
@@ -113,15 +117,8 @@ impl<'a, D: SqlDialect + ?Sized> SqlRenderer<'a, D> {
         self.dialect.placeholder(self.params.len())
     }
 
-    fn table_name(&self, table: &TableRef) -> String {
-        match &table.namespace {
-            Some(namespace) if !namespace.trim().is_empty() => format!(
-                "{}.{}",
-                self.dialect.quote_identifier(namespace),
-                self.dialect.quote_identifier(&table.name)
-            ),
-            _ => self.dialect.quote_identifier(&table.name),
-        }
+    fn table_name(&self, table: &TableRef) -> Result<String, StorageError> {
+        self.dialect.render_from_table(table, None)
     }
 
     fn hint_prefix(&self, hints: &[QueryHint]) -> Result<String, StorageError> {
@@ -376,7 +373,9 @@ impl<'a, D: SqlDialect + ?Sized> SqlRenderer<'a, D> {
             capabilities.require(Capability::Distinct)?;
         }
         let hint = self.hint_prefix(&request.hints)?;
-        let table = self.table_name(&request.table);
+        let table = self
+            .dialect
+            .render_from_table(&request.table, request.lock)?;
         let (selection_sql, group_by) = self.render_selection(&request.selection)?;
         let distinct_sql = if request.distinct { "DISTINCT " } else { "" };
         let mut sql = format!("SELECT {hint}{distinct_sql}{selection_sql} FROM {table}");
@@ -407,6 +406,12 @@ impl<'a, D: SqlDialect + ?Sized> SqlRenderer<'a, D> {
         }
         if request.limit.is_some() || request.offset.is_some() {
             capabilities.require(Capability::OffsetPagination)?;
+            if request.sort.is_empty()
+                && let Some(fallback) = self.dialect.order_by_fallback()
+            {
+                sql.push(' ');
+                sql.push_str(fallback);
+            }
             let pagination = self
                 .dialect
                 .pagination_clause(request.limit, request.offset);
@@ -498,7 +503,7 @@ impl<'a, D: SqlDialect + ?Sized> SqlRenderer<'a, D> {
         hints: &[QueryHint],
     ) -> Result<String, StorageError> {
         let hint = self.hint_prefix(hints)?;
-        let table_name = self.table_name(table);
+        let table_name = self.table_name(table)?;
         let where_clause = self.where_clause(criteria)?;
         Ok(format!(
             "SELECT {hint}COUNT(*) AS __ng_count FROM {table_name}{where_clause}"
@@ -549,7 +554,7 @@ impl<'a, D: SqlDialect + ?Sized> SqlRenderer<'a, D> {
         }
         Ok(format!(
             "INSERT INTO {} ({}) VALUES {}",
-            self.table_name(table),
+            self.table_name(table)?,
             columns.join(", "),
             value_groups.join(", ")
         ))
@@ -570,7 +575,7 @@ impl<'a, D: SqlDialect + ?Sized> SqlRenderer<'a, D> {
             ));
         }
         let hint = self.hint_prefix(&request.hints)?;
-        let table = self.table_name(&request.table);
+        let table = self.table_name(&request.table)?;
         let mut assignments = Vec::with_capacity(request.values.len());
         let keys: Vec<String> = request.values.keys().cloned().collect();
         for key in keys {
@@ -591,7 +596,7 @@ impl<'a, D: SqlDialect + ?Sized> SqlRenderer<'a, D> {
     fn render_delete_inner(&mut self, request: &DeleteRequest) -> Result<String, StorageError> {
         require_non_empty_criteria(&request.criteria, "delete")?;
         let hint = self.hint_prefix(&request.hints)?;
-        let table = self.table_name(&request.table);
+        let table = self.table_name(&request.table)?;
         let where_clause = self.where_clause(&request.criteria)?;
         Ok(format!("DELETE FROM {hint}{table}{where_clause}"))
     }

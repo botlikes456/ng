@@ -550,6 +550,21 @@ impl PgExecutor {
     }
 }
 
+impl PgExecutor {
+    pub(crate) async fn execute_script(&self, sql: &str) -> Result<(), StorageError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|error| StorageError::Connection {
+                backend: BackendKind::PostgreSql,
+                message: error.to_string(),
+                retryable: true,
+            })?;
+        client.batch_execute(sql).await.map_err(map_pg_error)
+    }
+}
+
 #[async_trait]
 impl SqlConnection for PgExecutor {
     async fn fetch(&self, statement: SqlStatement) -> Result<Vec<Row>, StorageError> {

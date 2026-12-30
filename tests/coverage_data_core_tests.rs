@@ -427,7 +427,7 @@ async fn registry_resolver_invalidate_missing_and_configuration_errors() {
     metadata
         .insert(
             &TableRef::new("data_sources"),
-            &data_source_row("ds-oss", Some("oss")),
+            &data_source_row("ds-dynamodb", Some("dynamodb")),
         )
         .await
         .unwrap();
@@ -465,11 +465,11 @@ async fn registry_resolver_invalidate_missing_and_configuration_errors() {
     assert!(!Arc::ptr_eq(&first.storage, &refreshed.storage));
 
     let unsupported = resolver
-        .resolve(&DataSourceId::new("ds-oss"))
+        .resolve(&DataSourceId::new("ds-dynamodb"))
         .await
         .err()
         .unwrap();
-    assert!(unsupported.to_string().contains("data source type[oss]"));
+    assert!(unsupported.to_string().contains("data source type[dynamodb]"));
     let untyped = resolver
         .resolve(&DataSourceId::new("ds-untyped"))
         .await
